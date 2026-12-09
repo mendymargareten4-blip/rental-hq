@@ -33,13 +33,19 @@ input,select,textarea{font:inherit}
 .pg .ov{position:absolute;inset:0}
 .pg .lab{position:absolute;left:0;top:-17px;font-size:12px;color:#94a3b8}
 .placing .pg .ov{cursor:crosshair}
-.placing .fld,.placing .ob{pointer-events:none}
+.placing .fld{pointer-events:none}
 .ob.tiny .hd{right:-30px;bottom:-30px}
 .ob{position:absolute;touch-action:none;transform-origin:50% 50%}
 .ob.sel{outline:2px solid #0ea5e9;outline-offset:1px}
 .ob:not(.sel):hover{outline:1px dashed #0ea5e9}
 .ob svg,.ob img{display:block;width:100%;height:100%;pointer-events:none;user-select:none;-webkit-user-select:none}
 .ob textarea{position:absolute;left:0;top:0;border:0;outline:2px solid #0ea5e9;background:rgba(255,255,255,.85);resize:none;overflow:hidden;padding:0;margin:0;white-space:pre;font-family:Helvetica,Arial,sans-serif;line-height:1.2;color:#000}
+.ob input.wi{position:absolute;left:-3px;border:0;outline:2px solid #0ea5e9;padding:0 3px;margin:0;line-height:1;box-sizing:content-box;min-width:40px;background:#fff}
+.wm{position:absolute;pointer-events:none}
+.ob[data-t="words"]{overflow:visible}
+.ob[data-t="words"]:not(.sel):hover{outline:1px dashed #0ea5e9}
+.wb{position:absolute;pointer-events:none;border:1px dashed rgba(14,165,233,.7);background:rgba(14,165,233,.07);border-radius:2px;transform-origin:50% 50%;box-sizing:border-box}
+.wb.hit{background:rgba(250,204,21,.45);border:1px solid #ca8a04}
 .hd{position:absolute;width:22px;height:22px;right:-12px;bottom:-12px;border-radius:50%;background:#0ea5e9;border:2px solid #fff;touch-action:none;cursor:nwse-resize}
 .fld{position:absolute;border:1px solid #60a5fa;background:rgba(219,234,254,.92);color:#000;padding:0 2px;margin:0;font-family:Helvetica,Arial,sans-serif;border-radius:2px}
 .fld:focus{outline:2px solid #0ea5e9;background:#fff}
@@ -98,7 +104,9 @@ input,select,textarea{font:inherit}
   </div>
   <div class="tools" id="tools" role="toolbar" aria-label="Tools">
     <button class="tool" type="button" data-tool="select" aria-pressed="true"><span class="i">&#9995;</span>Select</button>
-    <button class="tool" type="button" data-tool="text"><span class="i">T</span>Text</button>
+    <button class="tool" type="button" data-tool="words"><span class="i">&#9998;</span>Edit text</button>
+    <button class="tool" type="button" id="bFind"><span class="i">&#128269;</span>Find</button>
+    <button class="tool" type="button" data-tool="text"><span class="i">T</span>Add text</button>
     <button class="tool" type="button" data-tool="date"><span class="i">&#128197;</span>Date</button>
     <button class="tool" type="button" data-tool="sig"><span class="i">&#9997;</span>Signature</button>
     <button class="tool" type="button" data-tool="ini"><span class="i">AB</span>Initials</button>
@@ -106,6 +114,7 @@ input,select,textarea{font:inherit}
     <button class="tool" type="button" data-tool="x"><span class="i">&#10008;</span>X mark</button>
     <button class="tool" type="button" data-tool="img"><span class="i">&#128444;</span>Picture</button>
     <button class="tool" type="button" data-tool="white"><span class="i">&#9634;</span>White-out</button>
+    <button class="tool" type="button" data-tool="black"><span class="i">&#9608;</span>Black-out</button>
     <button class="tool" type="button" data-tool="hi"><span class="i" style="color:#facc15">&#9646;</span>Highlight</button>
     <button class="tool" type="button" id="bPages"><span class="i">&#128209;</span>Pages</button>
     <button class="tool" type="button" id="bAdd"><span class="i">&#10133;</span>Add files</button>
@@ -213,10 +222,16 @@ function lib(name){
   if(libP[name])return libP[name];
   libP[name]=new Promise(function(res,rej){setTimeout(function(){try{
     if(name==="pdfjs"){
-      if(!window.pdfjsWorker)runLib("rhq-lib-pdfjs-worker");
+      /* pages are read in a background worker so the screen never freezes; if this browser can't start one, they're read here instead */
+      var wurl=null;
+      if(!window.pdfjsWorker){
+        try{var wt=document.getElementById("rhq-lib-pdfjs-worker").textContent;wurl=URL.createObjectURL(new Blob([wt],{type:"text/javascript"}));new Worker(wurl).terminate()}catch(x){wurl=null}
+        if(!wurl)runLib("rhq-lib-pdfjs-worker");
+      }
       if(!window.pdfjsLib)runLib("rhq-lib-pdfjs");
       var L=window.pdfjsLib;if(!L)throw new Error("The PDF viewer didn't load.");
-      try{L.GlobalWorkerOptions.workerSrc=L.GlobalWorkerOptions.workerSrc||"rhq-main-thread"}catch(x){}
+      try{L.GlobalWorkerOptions.workerSrc=wurl||L.GlobalWorkerOptions.workerSrc||"rhq-main-thread"}catch(x){}
+      PE.worker=!!wurl;
       res(L);
     }else{
       if(!window.PDFLib)runLib("rhq-lib-pdflib");
@@ -299,6 +314,13 @@ async function addPdf(f,at,report){
   }
   if(libErr||pw){
     var locked=pw||(libErr&&(libErr.name==="EncryptedPDFError"||/encrypt/i.test(String(libErr.message||""))));
+    /* first try to really unlock it (a normal, fully editable copy) */
+    if(locked&&!PE.noUnlock){
+      var un=null;busy(true,"Unlocking "+name+"...");try{un=await unlockPdf(bytes,pw)}catch(x){un=null;PE.unlockErr=String(x&&x.stack||x)}finally{busy(false)}
+      if(un&&un.bytes){try{var ub=new Uint8Array(un.bytes);await P.PDFDocument.load(ub,{updateMetadata:false});var udoc=await openPdfjs(ub);
+        if(udoc.numPages===doc.numPages){try{doc.destroy()}catch(x){}report.push(name+(pw?" was protected with a password. Rental HQ unlocked a copy you can edit, and the copy you save won't need the password.":" was locked against changes. Rental HQ unlocked a copy you can edit.")+" Your original file stays as it was.");return await addSource({name:name,bytes:ub,doc:udoc,kind:"pdf",unlocked:true},at)}
+        try{udoc.destroy()}catch(x){}}catch(x){PE.unlockErr=String(x&&x.stack||x)}}
+    }
     var go=await ask("<h2>"+esc(name)+(locked?" is locked against changes":" has a problem inside")+"</h2><p>"+(locked?"Its owner locked it so it can't be edited.":"It shows fine, but its inside is damaged, so it can't be changed safely.")+" Rental HQ can make an editable copy where each page becomes a picture. You can add text, signatures and the rest on top, but its words can't be selected or searched, and its form boxes can't be filled in as boxes.</p>",[{k:"",label:"Skip this file"},{k:"go",label:"Make an editable copy",pri:true}]);
     if(!go){try{doc.destroy()}catch(x){}report.push(name+" was skipped.");return 0}
     var nb=await pictureCopy(doc,name);try{doc.destroy()}catch(x){}
@@ -428,14 +450,19 @@ scrollEl.addEventListener("scroll",function(){clearTimeout(rnT);rnT=setTimeout(r
 PE.renderNear=renderNear;
 function onIO(es){es.forEach(function(e){if(e.isIntersecting)renderPage(e.target)})}
 async function renderPage(el){
-  var p=pageById(el.getAttribute("data-id"));if(!p)return;var key=p.src+":"+p.i+":"+p.r+":"+Z;if(el._key===key)return;el._key=key;var tok={};el._tok=tok;
+  var p=pageById(el.getAttribute("data-id"));if(!p)return;var sig=curSig(p,el),key=p.src+":"+p.i+":"+p.r+":"+Z+":"+sig;if(el._key===key)return;el._key=key;var tok={};el._tok=tok;
   try{
-    var s=S.srcs[p.src],g=geo[p.src+":"+p.i],pg=await s.doc.getPage(p.i+1),dpr=Math.min(window.devicePixelRatio||1,2.5),vp=pg.getViewport({scale:Z*dpr,rotation:(g.R+p.r)%360});
+    var s=S.srcs[p.src],g=geo[p.src+":"+p.i],pg=null;
+    if(sig){try{var pd=await pvGet(p,sig);if(el._tok!==tok)return;pg=await pd.getPage(1)}catch(x){pg=null;PE.pvErr=String(x&&x.stack||x)}}
+    var isPv=!!pg;if(!pg)pg=await s.doc.getPage(p.i+1);
+    var dpr=Math.min(window.devicePixelRatio||1,2.5),vp=pg.getViewport({scale:Z*dpr,rotation:(g.R+p.r)%360});
     var off=document.createElement("canvas");off.width=Math.max(1,Math.floor(vp.width));off.height=Math.max(1,Math.floor(vp.height));var cx=off.getContext("2d");cx.fillStyle="#fff";cx.fillRect(0,0,off.width,off.height);
     var ro={canvasContext:cx,viewport:vp};if(s.kind==="pdf"&&g.flds.length&&window.pdfjsLib&&pdfjsLib.AnnotationMode)ro.annotationMode=pdfjsLib.AnnotationMode.ENABLE_FORMS;
     var task=pg.render(ro);el._task=task;await task.promise;
     if(el._tok!==tok)return;
-    var cv=el.querySelector("canvas.r");cv.width=off.width;cv.height=off.height;cv.getContext("2d").drawImage(off,0,0);off.width=off.height=0;el._done=key;
+    var cv=el.querySelector("canvas.r");cv.width=off.width;cv.height=off.height;cv.getContext("2d").drawImage(off,0,0);off.width=off.height=0;el._done=key;var shown=isPv?sig:"";
+    if(el._sigShown!==shown){el._sigShown=shown;var eo=S.edit&&objById(S.edit);if(!(eo&&eo.pg===p.id))drawOv(p,el)}
+    afterRender(p,el);
   }catch(x){if(el._tok===tok)el._key=null}
 }
 PE.renderPage=renderPage;
@@ -458,6 +485,8 @@ function objInner(o){
   if(o.t==="img"){var im=S.imgs[o.img];return'<img alt="" draggable="false" src="'+(im?im.url:"")+'">'}
   if(o.t==="white")return'<div style="width:100%;height:100%;background:#fff;outline:1px dashed #94a3b8"></div>';
   if(o.t==="hi")return'<div style="width:100%;height:100%;background:rgba(255,230,0,.42);mix-blend-mode:multiply"></div>';
+  if(o.t==="black")return'<div style="width:100%;height:100%;background:#000"></div>';
+  if(o.t==="words")return!o.ocr&&pvShown(o)&&S.edit!==o.id?"":wInner(o);
   return"";
 }
 function posObj(e,o,p){var c=toDisp(p,o.cx,o.cy),ang=(o.a+p.r)%360;e.style.left=(c[0]-o.w/2)*Z+"px";e.style.top=(c[1]-o.h/2)*Z+"px";e.style.width=o.w*Z+"px";e.style.height=o.h*Z+"px";e.style.transform=ang?"rotate("+ang+"deg)":""}
@@ -467,8 +496,9 @@ function drawOv(p,el){
   if(s&&s.kind==="pdf"&&g.flds.length)g.flds.forEach(function(f){ov.appendChild(fldEl(p,f))});
   S.objs.forEach(function(o){if(o.pg!==p.id)return;var e=document.createElement("div");e.className="ob"+(S.sel===o.id?" sel":"");e.setAttribute("data-oid",o.id);e.setAttribute("data-t",o.t);posObj(e,o,p);e.innerHTML=objInner(o);
     if(Math.min(o.w,o.h)*Z<36)e.classList.add("tiny");
-    if(S.sel===o.id&&o.t!=="text"){var hd=document.createElement("div");hd.className="hd";hd.setAttribute("aria-label","Drag to resize");e.appendChild(hd)}
+    if(S.sel===o.id&&o.t!=="text"&&o.t!=="words"){var hd=document.createElement("div");hd.className="hd";hd.setAttribute("aria-label","Drag to resize");e.appendChild(hd)}
     ov.appendChild(e)});
+  if(S.tool==="words")wordsBoxes(p,ov);
   if(S.edit){var eo=objById(S.edit);eo&&eo.pg===p.id&&mountEditor(eo)}
 }
 
@@ -490,12 +520,13 @@ function fldEl(p,f){
 function syncFld(src,name,from){pagesEl.querySelectorAll(".fld").forEach(function(e){if(e===from||e.getAttribute("data-src")!==src||e.getAttribute("data-name")!==name)return;var f=e._f,v=curVal(src,f);if(f.type==="text"){e.value=v==null?"":String(v)}else if(f.type==="check"){e.classList.toggle("on",!!v);e.setAttribute("aria-pressed",!!v)}else if(f.type==="radio"){e.classList.toggle("on",v===f.on);e.setAttribute("aria-pressed",v===f.on)}else e.value=v==null?"":v})}
 
 /* ---------- tools ---------- */
-var HINT={text:"Tap where the text should start.",date:"Tap where the date should go.",check:"Tap where the check mark should go.",x:"Tap where the X should go.",white:"Tap the spot to cover, then drag the blue dot to size it. White-out only covers it: the words underneath are still inside the file, so don't use it to hide private information.",hi:"Tap where to highlight, then drag the blue dot to size it.",sig:"Tap where your signature should go.",ini:"Tap where your initials should go.",img:"Tap where the picture should go."};
+var HINT={words:"Tap words to change them (lines with a light blue box). On a scanned paper, tap it first to read its words.",black:"Tap the spot to black out, then drag the blue dot to size it. When you save, everything under it is taken out of the file for good.",text:"Tap where the new text should start.",date:"Tap where the date should go.",check:"Tap where the check mark should go.",x:"Tap where the X should go.",white:"Tap the spot to cover, then drag the blue dot to size it. White-out only covers it: the words underneath are still inside the file, so don't use it to hide private information.",hi:"Tap where to highlight, then drag the blue dot to size it.",sig:"Tap where your signature should go.",ini:"Tap where your initials should go.",img:"Tap where the picture should go."};
 function setTool(t){
   if(S.edit)finishEdit();
-  S.tool=t;if(t!=="sig"&&t!=="ini"&&t!=="img")S.place=null;
+  var was=S.tool;S.tool=t;if(t!=="sig"&&t!=="ini"&&t!=="img")S.place=null;
+  if((was==="words")!==(t==="words")){if(t!=="words")S.hits=null;pagesEl.querySelectorAll(".pg").forEach(function(el){var p=pageById(el.getAttribute("data-id"));p&&drawOv(p,el)})}
   document.querySelectorAll(".tool[data-tool]").forEach(function(b){b.setAttribute("aria-pressed",b.getAttribute("data-tool")===t)});
-  var h=$("hint");h.hidden=t==="select";h.textContent=HINT[t]||"";h.style.top=scrollEl.getBoundingClientRect().top+"px";
+  var h=$("hint");h.hidden=t==="select";h.textContent=(HINT[t]||"")+(t==="select"?"":" Tap Select when you\u2019re done.");h.style.top=scrollEl.getBoundingClientRect().top+"px";
   document.body.classList.toggle("placing",t!=="select");
   if(t!=="select")select(null);
 }
@@ -503,7 +534,7 @@ PE.setTool=setTool;
 var pickTok=0;
 async function pickTool(t){
   if(!S.pages.length){toast("Open a PDF first.");return}
-  var tok=++pickTok;if(S.edit)finishEdit();select(null);
+  if(t===S.tool&&t!=="select"){setTool("select");return}var tok=++pickTok;if(S.edit)finishEdit();select(null);
   if(t==="sig"||t==="ini"){setTool("select");var im=await sigSheet(t);if(tok!==pickTok)return;if(!im){setTool("select");return}S.place={img:im,kind:t};setTool(t);return}
   if(t==="img"){setTool("select");S.imgTok=tok;$("imgIn").value="";$("imgIn").click();return}
   setTool(t);
@@ -519,6 +550,7 @@ function place(p,X,Y,t,extra){
   if(t==="text"||t==="date"){o.t="text";o.fs=extra&&extra.fs||S.lastFs||12;o.col=extra&&extra.col||S.lastCol||"#000000";o.s=extra&&extra.s!=null?cleanText(extra.s).s:t==="date"?todayStr():"";var z=textSize(o);w=z.w;h=z.h;cX=X+w/2;cY=Y-LH*o.fs/2+h/2}
   else if(t==="check"||t==="x"){w=h=16}
   else if(t==="white"){w=120;h=24}
+  else if(t==="black"){w=120;h=18}
   else if(t==="hi"){w=150;h=18}
   else if(t==="img"||t==="sig"||t==="ini"){var im=S.imgs[extra&&extra.img||(S.place&&S.place.img)];if(!im)return null;o.t="img";o.img=extra&&extra.img||S.place.img;var d=dims(p);w=t==="sig"?150:t==="ini"?60:Math.min(220,d.w*0.6);h=w*im.h/im.w;if(h>d.h*0.6){h=d.h*0.6;w=h*im.w/im.h}}
   else return null;
@@ -535,35 +567,42 @@ var drag=null;
 pagesEl.addEventListener("pointerdown",function(ev){
   if(ev.button>0)return;
   var pe=ev.target.closest(".pg");if(!pe)return;var p=pageById(pe.getAttribute("data-id"));if(!p)return;
-  if(ev.target.tagName==="TEXTAREA"&&ev.target.closest(".ob"))return;
+  if((ev.target.tagName==="TEXTAREA"||ev.target.tagName==="INPUT")&&ev.target.closest(".ob"))return;
   if(ev.target.closest(".fld")&&S.tool==="select")return;
   var hd=ev.target.closest(".hd"),obE=ev.target.closest(".ob");
+  /* a changed line is part of the page: Black-out, White-out, Highlight and the rest go on top of it */
+  if(obE&&S.tool!=="select"&&S.tool!=="words"&&obE.getAttribute("data-t")==="words")obE=null;
   /* placing waits for the finger to lift, so a swipe still scrolls the page */
-  if(S.tool!=="select"){tap={id:ev.pointerId,x:ev.clientX,y:ev.clientY,pe:pe,p:p};if(ev.pointerType==="mouse")ev.preventDefault();return}
+  if(S.tool!=="select"&&!obE){tap={id:ev.pointerId,x:ev.clientX,y:ev.clientY,pe:pe,p:p,pt:ev.pointerType};if(ev.pointerType==="mouse")ev.preventDefault();return}
   if(obE){
     var o2=objById(obE.getAttribute("data-oid"));if(!o2)return;
-    if(S.edit&&S.edit!==o2.id)finishEdit();
+    if(S.edit&&S.edit!==o2.id){finishEdit();obE=pagesEl.querySelector('.ob[data-oid="'+o2.id+'"]')||obE}
     ev.preventDefault();try{obE.setPointerCapture(ev.pointerId)}catch(x){}
-    drag={o:o2,p:p,el:obE,x:ev.clientX,y:ev.clientY,cx:o2.cx,cy:o2.cy,w:o2.w,h:o2.h,rs:!!hd,moved:false,wasSel:S.sel===o2.id};
+    /* a finger always wobbles a little, so it only counts as moving after 14 screen pixels (a mouse: 3) */
+    drag={o:o2,p:p,el:obE,x:ev.clientX,y:ev.clientY,cx:o2.cx,cy:o2.cy,w:o2.w,h:o2.h,rs:!!hd,moved:false,wasSel:S.sel===o2.id,slop:ev.pointerType==="mouse"?3:14,fixed:o2.t==="words"};
     if(S.sel!==o2.id){S.sel=o2.id;pagesEl.querySelectorAll(".ob.sel").forEach(function(e){e!==obE&&e.classList.remove("sel")});obE.classList.add("sel");$("otb").hidden=true}
     return;
   }
   if(S.edit)finishEdit();select(null);
 });
 pagesEl.addEventListener("pointermove",function(ev){
-  if(!drag)return;var dx=(ev.clientX-drag.x)/Z,dy=(ev.clientY-drag.y)/Z;if(!drag.moved&&Math.abs(dx)+Math.abs(dy)<3/Z)return;drag.moved=true;var o=drag.o,p=drag.p;
+  if(!drag||drag.fixed)return;var dx=(ev.clientX-drag.x)/Z,dy=(ev.clientY-drag.y)/Z;if(!drag.moved&&Math.hypot(ev.clientX-drag.x,ev.clientY-drag.y)<drag.slop)return;drag.moved=true;var o=drag.o,p=drag.p;
   if(drag.rs){var th=(o.a+p.r)%360,l=rot(-th,dx,dy),keep=o.t==="img"||o.t==="check"||o.t==="x",nw=Math.max(o.t==="white"||o.t==="hi"?6:8,drag.w+l[0]),nh=keep?nw*drag.h/drag.w:Math.max(4,drag.h+l[1]),dd=rot(th,(nw-drag.w)/2,(nh-drag.h)/2),bb=vecBase(p.r,dd[0],dd[1]);o.w=nw;o.h=nh;o.cx=drag.cx+bb[0];o.cy=drag.cy+bb[1]}
   else{var v=vecBase(p.r,dx,dy);o.cx=drag.cx+v[0];o.cy=drag.cy+v[1];clampC(o,p)}
   posObj(drag.el,o,p);$("otb").hidden=true;
 });
-function endDrag(){if(!drag)return;var d=drag;drag=null;if(d.moved){commit();select(d.o.id)}else{if(d.wasSel&&d.o.t==="text")startEdit(d.o);else select(d.o.id)}}
+/* one tap on text starts changing it (dragging it still moves it) */
+var quietOtb=0;
+function endDrag(){if(!drag)return;var d=drag;drag=null;if(d.moved){commit();select(d.o.id);return}
+  if((d.o.t==="text"||d.o.t==="words")&&!d.rs){if(S.edit===d.o.id){var ta=pagesEl.querySelector('.ob[data-oid="'+d.o.id+'"] textarea,.ob[data-oid="'+d.o.id+'"] input.wi');ta&&ta.focus({preventScroll:true});return}quietOtb=Date.now()+450;startEdit(d.o)}else select(d.o.id)}
 var tap=null;
-function placeTap(ev){var t=tap;tap=null;if(!t||t.id!==ev.pointerId||S.tool==="select")return;if(Math.abs(ev.clientX-t.x)+Math.abs(ev.clientY-t.y)>14)return;var q=ptIn(t.pe,ev),tool=S.tool,o=place(t.p,q[0],q[1],tool==="date"?"date":tool,S.place?{img:S.place.img}:null);ev.preventDefault();var wasText=o&&o.t==="text"&&tool==="text";setTool("select");if(o){if(!wasText)commit();select(o.id);if(wasText)startEdit(o)}}
+function placeTap(ev){var t=tap;tap=null;if(!t||t.id!==ev.pointerId||S.tool==="select")return;if(Math.hypot(ev.clientX-t.x,ev.clientY-t.y)>(t.pt==="mouse"?10:24))return;var q=ptIn(t.pe,ev),tool=S.tool;if(tool==="words"){ev.preventDefault();quietOtb=Date.now()+450;wordsTap(t.p,q[0],q[1]);return}var o=place(t.p,q[0],q[1],tool==="date"?"date":tool,S.place?{img:S.place.img}:null);ev.preventDefault();var wasText=o&&o.t==="text"&&tool==="text";quietOtb=Date.now()+450;if(o){if(!wasText)commit();select(o.id);if(wasText)startEdit(o)}}
 pagesEl.addEventListener("pointerup",function(ev){if(tap){placeTap(ev);return}endDrag()});
 pagesEl.addEventListener("pointercancel",function(){tap=null;endDrag()});
+scrollEl.addEventListener("pointerdown",function(ev){if(ev.button>0||ev.target.closest(".pg"))return;if(S.edit)finishEdit();if(S.sel)select(null)});
 /* phones only open the keyboard from a tap, so focus the text box again on the tap itself */
-pagesEl.addEventListener("click",function(){if(!S.edit)return;var ta=pagesEl.querySelector('.ob[data-oid="'+S.edit+'"] textarea');if(ta&&document.activeElement!==ta){try{ta.focus({preventScroll:true})}catch(x){}}});
-pagesEl.addEventListener("dblclick",function(ev){var e=ev.target.closest(".ob");if(!e)return;var o=objById(e.getAttribute("data-oid"));o&&o.t==="text"&&startEdit(o)});
+pagesEl.addEventListener("click",function(){if(!S.edit)return;var ta=pagesEl.querySelector('.ob[data-oid="'+S.edit+'"] textarea,.ob[data-oid="'+S.edit+'"] input.wi');if(ta&&document.activeElement!==ta){try{ta.focus({preventScroll:true})}catch(x){}}});
+pagesEl.addEventListener("dblclick",function(ev){var e=ev.target.closest(".ob");if(!e)return;var o=objById(e.getAttribute("data-oid"));o&&(o.t==="text"||o.t==="words")&&S.edit!==o.id&&startEdit(o)});
 
 function select(id){
   var old=S.sel;S.sel=id;
@@ -577,12 +616,13 @@ PE.select=select;
 function coarse(){try{return matchMedia("(pointer:coarse)").matches}catch(x){return false}}
 function startEdit(o){if(S.edit&&S.edit!==o.id)finishEdit();S.edit=o.id;S.sel=o.id;var p=pageById(o.pg);
   if(coarse()&&o.fs*Z<11&&S.zoom<4){S.zoom=Math.min(4,S.zoom*13/(o.fs*Z));layout()}else redrawPage(p);
-  var e=pagesEl.querySelector('.ob[data-oid="'+o.id+'"]');if(e){var r=e.getBoundingClientRect(),sr=scrollEl.getBoundingClientRect();if(r.top<sr.top+10||r.bottom>sr.top+sr.height*0.45)scrollEl.scrollTop+=r.top-(sr.top+sr.height*0.25);if(r.left<sr.left+4||r.right>sr.right-40)scrollEl.scrollLeft+=r.left-(sr.left+16)}
+  var e=coarse()&&pagesEl.querySelector('.ob[data-oid="'+o.id+'"]');if(e){var r=e.getBoundingClientRect(),sr=scrollEl.getBoundingClientRect();if(r.top<sr.top+10||r.bottom>sr.top+sr.height*0.45)scrollEl.scrollTop+=r.top-(sr.top+sr.height*0.25);if(r.left<sr.left+4||r.right>sr.right-40)scrollEl.scrollLeft+=r.left-(sr.left+16)}
   showOtb()}
 function mountEditor(o){
   var e=pagesEl.querySelector('.ob[data-oid="'+o.id+'"]');if(!e)return;var p=pageById(o.pg);
+  if(o.t==="words"){mountWords(o,e,p);return}
   e.innerHTML="";var ta=document.createElement("textarea");ta.value=o.s||"";ta.setAttribute("aria-label","Text");ta.spellcheck=true;
-  var fit=function(){var c=cleanText(ta.value);var tmp={s:c.s||"",fs:o.fs};var z=textSize(tmp);var ww=Math.max(z.w,o.fs*3),hh=z.h;resizeKeepTL(o,ww,hh);posObj(e,o,p);ta.style.width=Math.max(ww*Z,40)+"px";ta.style.height=hh*Z+"px";ta.style.fontSize=o.fs*Z+"px";ta.style.color=o.col};
+  var fit=function(){o.s=ta.value;var c=cleanText(ta.value);var tmp={s:c.s||"",fs:o.fs};var z=textSize(tmp);var ww=Math.max(z.w,o.fs*3),hh=z.h;resizeKeepTL(o,ww,hh);posObj(e,o,p);ta.style.width=Math.max(ww*Z,40)+"px";ta.style.height=hh*Z+"px";ta.style.fontSize=o.fs*Z+"px";ta.style.color=o.col};
   ta.oninput=fit;
   ta.onkeydown=function(k){if(k.key==="Escape"){k.preventDefault();finishEdit()}k.stopPropagation()};
   var born=Date.now(),foc=function(){try{ta.focus({preventScroll:true});ta.setSelectionRange(ta.value.length,ta.value.length)}catch(x){}};
@@ -590,8 +630,8 @@ function mountEditor(o){
   e.appendChild(ta);fit();foc();setTimeout(function(){document.activeElement!==ta&&ta.isConnected&&foc()},30);
 }
 function finishEdit(){
-  var id=S.edit;if(!id)return;S.edit=null;var o=objById(id);if(!o)return;var e=pagesEl.querySelector('.ob[data-oid="'+id+'"] textarea'),p=pageById(o.pg);
-  if(e){var c=cleanText(e.value);if(c.bad.length)toast("These letters can't go in the PDF and were left out: "+c.bad.join(" "),7000);o.s=c.s.replace(/\s+$/,"")}
+  var id=S.edit;if(!id)return;S.edit=null;var o=objById(id);if(!o)return;if(o.t==="words"){finishWords(o,pageById(o.pg));return}var e=pagesEl.querySelector('.ob[data-oid="'+id+'"] textarea'),p=pageById(o.pg);
+  var c=cleanText(e?e.value:String(o.s||""));if(c.bad.length)toast("These letters can't go in the PDF and were left out: "+c.bad.join(" "),7000);o.s=c.s.replace(/\s+$/,"");
   if(!String(o.s||"").trim()){S.objs=S.objs.filter(function(x){return x.id!==id});S.sel===id&&(S.sel=null)}
   else{var z=textSize(o);resizeKeepTL(o,z.w,z.h);S.lastFs=o.fs;S.lastCol=o.col}
   commit();p&&redrawPage(p);showOtb();
@@ -605,18 +645,22 @@ function showOtb(){
   if(!o||!e){b.hidden=true;return}
   var h="";
   if(o.t==="text"){h+=(S.edit===o.id?"":'<button class="btn" data-a="edit" type="button">Edit</button>')+'<button class="btn" data-a="sm" type="button" aria-label="Smaller text">A&#8722;</button><button class="btn" data-a="lg" type="button" aria-label="Bigger text">A+</button>';COLS.forEach(function(c){h+='<button class="btn sw" type="button" data-a="col" data-c="'+c[0]+'" aria-label="'+c[1]+'" style="background:'+c[0]+(o.col===c[0]?";box-shadow:0 0 0 2px #38bdf8":"")+'"></button>'})}
-  h+='<button class="btn bad" data-a="del" type="button">Delete</button>';
+  if(o.t==="words"){h+=(S.edit===o.id?"":'<button class="btn" data-a="edit" type="button">Change</button>')+'<button class="btn" data-a="sm" type="button" aria-label="Smaller text">A&#8722;</button><button class="btn" data-a="lg" type="button" aria-label="Bigger text">A+</button>';COLS.forEach(function(c){h+='<button class="btn sw" type="button" data-a="col" data-c="'+c[0]+'" aria-label="'+c[1]+'" style="background:'+c[0]+(o.col===c[0]?";box-shadow:0 0 0 2px #38bdf8":"")+'"></button>'});if(o.ocr)h+='<button class="btn" data-a="fam" type="button" style="font-family:'+famCss(o.fam).replace(/'/g,"")+'">Font: '+({sans:"Plain",serif:"Times",mono:"Typewriter"}[o.fam]||"Plain")+'</button>';h+='<button class="btn" data-a="wrm" type="button">Remove words</button><button class="btn" data-a="del" type="button">Put back</button>'}
+  else h+='<button class="btn bad" data-a="del" type="button">Delete</button>';
   b.innerHTML=h;b.hidden=false;
   var r=e.getBoundingClientRect(),bw=b.offsetWidth,bh=b.offsetHeight,x=Math.max(6,Math.min(window.innerWidth-bw-6,r.left+r.width/2-bw/2)),y=r.top-bh-10;if(y<70)y=r.bottom+10;if(y>window.innerHeight-bh-6)y=Math.max(6,r.top+6);
   b.style.left=x+"px";b.style.top=y+"px";
 }
 $("otb").addEventListener("pointerdown",function(e){e.preventDefault()});
 $("otb").addEventListener("click",function(ev){
-  var t=ev.target.closest("[data-a]");if(!t)return;var o=objById(S.sel);if(!o)return;var a=t.getAttribute("data-a"),p=pageById(o.pg);
+  if(Date.now()<quietOtb)return;var t=ev.target.closest("[data-a]");if(!t)return;var o=objById(S.sel);if(!o)return;var a=t.getAttribute("data-a"),p=pageById(o.pg);
   if(a==="del"){S.edit===o.id&&(S.edit=null);S.objs=S.objs.filter(function(x){return x.id!==o.id});S.sel=null;commit();redrawPage(p);showOtb();return}
   if(a==="edit"){startEdit(o);return}
-  if(a==="sm"||a==="lg"){var ed=S.edit===o.id,ta=ed&&pagesEl.querySelector('.ob[data-oid="'+o.id+'"] textarea');if(ta){o.s=cleanText(ta.value).s}o.fs=Math.max(6,Math.min(72,o.fs+(a==="lg"?1:-1)));S.lastFs=o.fs;var z=textSize(o);resizeKeepTL(o,z.w,z.h);if(!ed)commit();redrawPage(p);showOtb();return}
-  if(a==="col"){o.col=t.getAttribute("data-c");S.lastCol=o.col;var ta2=S.edit===o.id&&pagesEl.querySelector('.ob[data-oid="'+o.id+'"] textarea');if(ta2){o.s=cleanText(ta2.value).s}else commit();redrawPage(p);showOtb();return}
+  var EDQ='.ob[data-oid="'+o.id+'"] textarea,.ob[data-oid="'+o.id+'"] input.wi';
+  if(a==="wrm"){S.edit===o.id&&(S.edit=null);o.s="";wLayout(o);commit();redrawPage(p);showOtb();return}
+  if(a==="sm"||a==="lg"){var ed=S.edit===o.id,ta=ed&&pagesEl.querySelector(EDQ);if(ta){o.s=cleanText(ta.value).s}o.fs=Math.max(4,Math.min(72,Math.round((o.fs+(a==="lg"?1:-1))*2)/2));if(o.t==="words")wLayout(o);else{S.lastFs=o.fs;var z=textSize(o);resizeKeepTL(o,z.w,z.h)}if(!ed)commit();redrawPage(p);showOtb();return}
+  if(a==="fam"){o.fam={sans:"serif",serif:"mono",mono:"sans"}[o.fam]||"sans";var ta3=S.edit===o.id&&pagesEl.querySelector(EDQ);if(ta3){o.s=cleanText(ta3.value).s;ta3.style.fontFamily=famCss(o.fam)}wLayout(o);if(!ta3)commit();redrawPage(p);showOtb();return}
+  if(a==="col"){o.col=t.getAttribute("data-c");if(o.t!=="words")S.lastCol=o.col;var ta2=S.edit===o.id&&pagesEl.querySelector(EDQ);if(ta2){o.s=cleanText(ta2.value).s}else commit();redrawPage(p);showOtb();return}
 });
 scrollEl.addEventListener("scroll",function(){if(!$("otb").hidden)showOtb()},{passive:true});
 
@@ -656,9 +700,1023 @@ async function sigSheet(kind){
 }
 PE.sigSheet=sigSheet;
 
+/* ==========================================================================
+   Reading the words already in a PDF (so they can be changed, found, replaced or blacked out).
+   Everything here works on the PDF's own drawing instructions, not on a picture of the page.
+   Coordinates in this part are PDF points with y going UP (the PDF's own space).
+   ========================================================================== */
+function mmul(A,B){return[A[0]*B[0]+A[1]*B[2],A[0]*B[1]+A[1]*B[3],A[2]*B[0]+A[3]*B[2],A[2]*B[1]+A[3]*B[3],A[4]*B[0]+A[5]*B[2]+B[4],A[4]*B[1]+A[5]*B[3]+B[5]]}
+function mpt(M,x,y){return[M[0]*x+M[2]*y+M[4],M[1]*x+M[3]*y+M[5]]}
+function lat(b,s,e){var o="",i;for(i=s;i<e;i++)o+=String.fromCharCode(b[i]);return o}
+function isWs(c){return c===0||c===9||c===10||c===12||c===13||c===32}
+function isDl(c){return c===40||c===41||c===60||c===62||c===91||c===93||c===123||c===125||c===47||c===37}
+var NUMRE=/^[+-]?(\d+\.?\d*|\.\d+)$/;
+
+/* Splits a page's drawing instructions into operators with their values. s/e = where each one starts and ends. */
+function lexCS(b){
+  var i=0,n=b.length,ops=[],cur=[],cs=-1,nest=[],ts=0;
+  function put(v){if(nest.length){nest[nest.length-1].push(v);return}if(!cur.length&&cs<0)cs=ts;cur.push(v)}
+  function open(){if(!nest.length&&!cur.length&&cs<0)cs=ts;nest.push([])}
+  while(i<n){
+    var c=b[i];
+    if(isWs(c)){i++;continue}
+    if(c===37){while(i<n&&b[i]!==10&&b[i]!==13)i++;continue}
+    ts=i;
+    if(c===47){i++;var s=i;while(i<n&&!isWs(b[i])&&!isDl(b[i]))i++;put({t:"n",v:lat(b,s,i).replace(/#([0-9a-fA-F]{2})/g,function(m,h){return String.fromCharCode(parseInt(h,16))})});continue}
+    if(c===40){
+      i++;var dep=1,o=[];
+      while(i<n){c=b[i];
+        if(c===92){i++;c=b[i];
+          if(c===110)o.push(10);else if(c===114)o.push(13);else if(c===116)o.push(9);else if(c===98)o.push(8);else if(c===102)o.push(12);
+          else if(c>=48&&c<=55){var v=c-48,k=1;while(k<3&&b[i+1]>=48&&b[i+1]<=55){i++;v=v*8+b[i]-48;k++}o.push(v&255)}
+          else if(c===13){if(b[i+1]===10)i++}else if(c===10){}else if(c!==undefined)o.push(c);
+          i++;continue}
+        if(c===40)dep++;else if(c===41){dep--;if(!dep){i++;break}}
+        if(c===13){o.push(10);if(b[i+1]===10)i++;i++;continue}
+        o.push(c);i++}
+      put({t:"s",v:new Uint8Array(o)});continue}
+    if(c===60){
+      if(b[i+1]===60){open();i+=2;continue}
+      i++;var h="";while(i<n&&b[i]!==62){if(!isWs(b[i]))h+=String.fromCharCode(b[i]);i++}i++;if(h.length%2)h+="0";
+      var hb=new Uint8Array(h.length/2);for(var k2=0;k2<hb.length;k2++)hb[k2]=parseInt(h.substr(k2*2,2),16)||0;put({t:"s",v:hb,x:1});continue}
+    if(c===62){i++;if(b[i]===62){i++;var dd=nest.pop()||[],ob={};for(var k3=0;k3+1<dd.length;k3+=2)if(dd[k3].t==="n")ob[dd[k3].v]=dd[k3+1];put({t:"d",v:ob})}continue}
+    if(c===91){open();i++;continue}
+    if(c===93){i++;var ar=nest.pop()||[];put({t:"a",v:ar});continue}
+    if(c===123||c===125||c===41){i++;continue}
+    var s2=i;while(i<n&&!isWs(b[i])&&!isDl(b[i]))i++;
+    if(i===s2){i++;continue}
+    var w=lat(b,s2,i);
+    if(NUMRE.test(w)){put({t:"#",v:parseFloat(w)});continue}
+    if(w==="true"||w==="false"){put({t:"b",v:w==="true"});continue}
+    if(w==="null"){put({t:"z"});continue}
+    if(nest.length){nest[nest.length-1].push({t:"k",v:w});continue}
+    var op={op:w,a:cur,s:cs>=0?cs:s2,e:i};
+    if(w==="BI"){var j=i;while(j<n-1){if(b[j]===73&&b[j+1]===68&&isWs(b[j-1])&&(j+2>=n||isWs(b[j+2])))break;j++}j+=3;
+      while(j<n-1){if(b[j]===69&&b[j+1]===73&&isWs(b[j-1])&&(j+2>=n||isWs(b[j+2])||isDl(b[j+2])))break;j++}op.e=Math.min(n,j+2);i=op.e}
+    ops.push(op);cur=[];cs=-1;
+  }
+  return ops;
+}
+PE.lexCS=lexCS;
+
+/* ---------- letters: glyph names and the old built-in letter tables ---------- */
+var GN=(function(){var m={},s=("space 20 exclam 21 quotedbl 22 numbersign 23 dollar 24 percent 25 ampersand 26 quoteright 2019 parenleft 28 parenright 29 asterisk 2a plus 2b comma 2c hyphen 2d period 2e slash 2f zero 30 one 31 two 32 three 33 four 34 five 35 six 36 seven 37 eight 38 nine 39 colon 3a semicolon 3b less 3c equal 3d greater 3e question 3f at 40 bracketleft 5b backslash 5c bracketright 5d asciicircum 5e underscore 5f quoteleft 2018 braceleft 7b bar 7c braceright 7d asciitilde 7e "+
+  "exclamdown a1 cent a2 sterling a3 fraction 2044 yen a5 florin 192 section a7 currency a4 quotesingle 27 quotedblleft 201c guillemotleft ab guilsinglleft 2039 guilsinglright 203a fi fb01 fl fb02 ff fb00 ffi fb03 ffl fb04 endash 2013 dagger 2020 daggerdbl 2021 periodcentered b7 paragraph b6 bullet 2022 quotesinglbase 201a quotedblbase 201e quotedblright 201d guillemotright bb ellipsis 2026 perthousand 2030 questiondown bf "+
+  "grave 60 acute b4 circumflex 2c6 tilde 2dc macron af breve 2d8 dotaccent 2d9 dieresis a8 ring 2da cedilla b8 hungarumlaut 2dd ogonek 2db caron 2c7 emdash 2014 AE c6 ordfeminine aa Lslash 141 Oslash d8 OE 152 ordmasculine ba ae e6 dotlessi 131 lslash 142 oslash f8 oe 153 germandbls df Euro 20ac trademark 2122 registered ae copyright a9 degree b0 plusminus b1 multiply d7 divide f7 minus 2212 mu b5 "+
+  "onehalf bd onequarter bc threequarters be onesuperior b9 twosuperior b2 threesuperior b3 logicalnot ac brokenbar a6 nbspace a0 nonbreakingspace a0 sfthyphen ad Eth d0 eth f0 Thorn de thorn fe Dcroat 110 dcroat 111 arrowright 2192 arrowleft 2190 checkmark 2713 square 25a1 filledbox 25a0 circle 25cb").split(" ");
+  for(var i=0;i+1<s.length;i+=2)m[s[i]]=String.fromCharCode(parseInt(s[i+1],16));return m})();
+var ACC={grave:"\u0300",acute:"\u0301",circumflex:"\u0302",tilde:"\u0303",dieresis:"\u0308",ring:"\u030a",cedilla:"\u0327",caron:"\u030c",macron:"\u0304",breve:"\u0306",dotaccent:"\u0307",ogonek:"\u0328",hungarumlaut:"\u030b",commaaccent:"\u0326"};
+function gName(n){
+  n=String(n||"");if(!n)return"";
+  if(Object.prototype.hasOwnProperty.call(GN,n))return GN[n];
+  if(/^[A-Za-z]$/.test(n))return n;
+  var m=/^uni((?:[0-9A-Fa-f]{4})+)$/.exec(n);if(m){var o="";for(var i=0;i<m[1].length;i+=4)o+=String.fromCharCode(parseInt(m[1].substr(i,4),16));return o}
+  m=/^u([0-9A-Fa-f]{4,6})$/.exec(n);if(m){try{return String.fromCodePoint(parseInt(m[1],16))}catch(x){return""}}
+  m=/^([A-Za-z])(grave|acute|circumflex|tilde|dieresis|ring|cedilla|caron|macron|breve|dotaccent|ogonek|hungarumlaut|commaaccent)$/.exec(n);if(m)return(m[1]+ACC[m[2]]).normalize("NFC");
+  if(n.indexOf(".")>0)return gName(n.split(".")[0]);
+  if(n.indexOf("_")>0)return n.split("_").map(gName).join("");
+  return"";
+}
+var ENC={};
+function encTable(name){
+  if(ENC[name])return ENC[name];var t=new Array(256),i;
+  if(name==="WinAnsiEncoding"||name==="PDFDocEncoding"){var d=new TextDecoder("windows-1252"),b=new Uint8Array(256);for(i=0;i<256;i++)b[i]=i;var s=d.decode(b);for(i=32;i<256;i++)t[i]=s[i];t[127]=undefined;t[160]="\u00a0";if(name==="PDFDocEncoding"){t[24]="\u02d8";t[25]="\u02c7";t[26]="\u02c6";t[27]="\u02d9";t[28]="\u02dd";t[29]="\u02db";t[30]="\u02da";t[31]="\u02dc"}}
+  else if(name==="MacRomanEncoding"){var d2;try{d2=new TextDecoder("macintosh")}catch(x){d2=null}var b2=new Uint8Array(256);for(i=0;i<256;i++)b2[i]=i;var s2=d2?d2.decode(b2):"";for(i=32;i<256;i++)t[i]=d2?s2[i]:(i<127?String.fromCharCode(i):undefined)}
+  else{for(i=32;i<127;i++)t[i]=String.fromCharCode(i);t[39]="\u2019";t[96]="\u2018";
+    var hi="a1 exclamdown a2 cent a3 sterling a4 fraction a5 yen a6 florin a7 section a8 currency a9 quotesingle aa quotedblleft ab guillemotleft ac guilsinglleft ad guilsinglright ae fi af fl b1 endash b2 dagger b3 daggerdbl b4 periodcentered b6 paragraph b7 bullet b8 quotesinglbase b9 quotedblbase ba quotedblright bb guillemotright bc ellipsis bd perthousand bf questiondown c1 grave c2 acute c3 circumflex c4 tilde c5 macron c6 breve c7 dotaccent c8 dieresis ca ring cb cedilla cd hungarumlaut ce ogonek cf caron d0 emdash e1 AE e3 ordfeminine e8 Lslash e9 Oslash ea OE eb ordmasculine f1 ae f5 dotlessi f8 lslash f9 oslash fa oe fb germandbls".split(" ");
+    for(i=0;i+1<hi.length;i+=2)t[parseInt(hi[i],16)]=gName(hi[i+1])}
+  ENC[name]=t;return t;
+}
+
+/* ---------- character maps inside fonts ---------- */
+function hexB(h){h=String(h).replace(/\s+/g,"");var a=[];for(var i=0;i<h.length;i+=2)a.push(parseInt(h.substr(i,2),16)||0);return a}
+function u16(a){var s="";for(var i=0;i+1<a.length;i+=2)s+=String.fromCharCode(a[i]<<8|a[i+1]);if(a.length%2)s+=String.fromCharCode(a[a.length-1]);return s}
+function bnum(a){var v=0;for(var i=0;i<a.length;i++)v=v*256+a[i];return v}
+function parseCMap(txt){
+  var r={uni:new Map(),cid:new Map(),cidR:[],space:[]},m,re,x;
+  re=/begincodespacerange([\s\S]*?)endcodespacerange/g;while((m=re.exec(txt))){var p=m[1].match(/<[^>]*>/g)||[];for(var i=0;i+1<p.length;i+=2){var lo=hexB(p[i].slice(1,-1)),hi=hexB(p[i+1].slice(1,-1));if(lo.length)r.space.push({len:lo.length,lo:lo,hi:hi})}}
+  re=/beginbfchar([\s\S]*?)endbfchar/g;while((m=re.exec(txt))){var q=m[1].match(/<[^>]*>/g)||[];for(var j=0;j+1<q.length;j+=2)r.uni.set(bnum(hexB(q[j].slice(1,-1))),u16(hexB(q[j+1].slice(1,-1))))}
+  re=/beginbfrange([\s\S]*?)endbfrange/g;while((m=re.exec(txt))){var rr=/<([0-9A-Fa-f\s]*)>\s*<([0-9A-Fa-f\s]*)>\s*(<[0-9A-Fa-f\s]*>|\[[^\]]*\])/g;
+    while((x=rr.exec(m[1]))){var a=bnum(hexB(x[1])),b=bnum(hexB(x[2]));if(b<a||b-a>65535)continue;
+      if(x[3].charAt(0)==="["){var it=x[3].match(/<[^>]*>/g)||[];for(var k=0;k<it.length&&a+k<=b;k++)r.uni.set(a+k,u16(hexB(it[k].slice(1,-1))))}
+      else{var d=hexB(x[3].slice(1,-1));for(var c=a;c<=b;c++){r.uni.set(c,u16(d));d=d.slice();var z=d.length-1;while(z>=0){d[z]++;if(d[z]<=255)break;d[z]=0;z--}}}}}
+  re=/begincidrange([\s\S]*?)endcidrange/g;while((m=re.exec(txt))){var r2=/<([0-9A-Fa-f\s]*)>\s*<([0-9A-Fa-f\s]*)>\s*(\d+)/g,y;while((y=r2.exec(m[1])))r.cidR.push([bnum(hexB(y[1])),bnum(hexB(y[2])),+y[3]])}
+  re=/begincidchar([\s\S]*?)endcidchar/g;while((m=re.exec(txt))){var r3=/<([0-9A-Fa-f\s]*)>\s*(\d+)/g,zz;while((zz=r3.exec(m[1])))r.cid.set(bnum(hexB(zz[1])),+zz[2])}
+  return r;
+}
+
+/* ---------- fonts ---------- */
+function PN(n){return PDFLib.PDFName.of(n)}
+function nv(o){if(o==null)return null;try{if(typeof o.asNumber==="function")return o.asNumber();if(typeof o.numberValue==="number")return o.numberValue}catch(x){}return null}
+function nmv(o){if(!o)return"";try{if(typeof o.decodeText==="function")return o.decodeText()}catch(x){}var s=String(o);return s.charAt(0)==="/"?s.slice(1):s}
+function sBytes(s){var P=PDFLib;if(!s)return null;try{if(s instanceof P.PDFRawStream)return P.decodePDFRawStream(s).decode();if(typeof s.getUnencodedContents==="function")return s.getUnencodedContents();if(typeof s.getContents==="function")return s.getContents()}catch(x){}return null}
+PE.sBytes=sBytes;
+var STD14={};("Helvetica Helvetica-Bold Helvetica-Oblique Helvetica-BoldOblique Times-Roman Times-Bold Times-Italic Times-BoldItalic Courier Courier-Bold Courier-Oblique Courier-BoldOblique Symbol ZapfDingbats").split(" ").forEach(function(n){STD14[n]=n});
+(function(){var al={"Arial":"Helvetica","Arial-Bold":"Helvetica-Bold","Arial-Italic":"Helvetica-Oblique","Arial-BoldItalic":"Helvetica-BoldOblique","ArialMT":"Helvetica","Arial-BoldMT":"Helvetica-Bold","Arial-ItalicMT":"Helvetica-Oblique","Arial-BoldItalicMT":"Helvetica-BoldOblique","TimesNewRoman":"Times-Roman","TimesNewRoman-Bold":"Times-Bold","TimesNewRoman-Italic":"Times-Italic","TimesNewRoman-BoldItalic":"Times-BoldItalic","TimesNewRomanPSMT":"Times-Roman","TimesNewRomanPS-BoldMT":"Times-Bold","TimesNewRomanPS-ItalicMT":"Times-Italic","TimesNewRomanPS-BoldItalicMT":"Times-BoldItalic","CourierNew":"Courier","CourierNew-Bold":"Courier-Bold","CourierNewPSMT":"Courier","CourierNewPS-BoldMT":"Courier-Bold","Times":"Times-Roman","Helv":"Helvetica"};for(var k in al)STD14[k]=al[k]})();
+var fontCache=new WeakMap();
+function loadFont(ctx,fd){
+  var P=PDFLib;if(!fd||typeof fd.lookup!=="function")return null;var hit=fontCache.get(fd);if(hit)return hit;
+  var L=function(k){try{return fd.lookup(PN(k))}catch(x){return null}};
+  var sub=nmv(L("Subtype")),base=nmv(L("BaseFont")),f={sub:sub,base:base.replace(/^[A-Z]{6}\+/,""),subset:/^[A-Z]{6}\+/.test(base),dict:fd,len:1,w:{},dw:0,uni:new Map(),asc:0.8,desc:-0.2,fm:0.001,used:new Set(),id:Math.random().toString(36).slice(2)};
+  var desc=null;
+  try{
+    if(sub==="Type0"){
+      var dfs=L("DescendantFonts"),df=dfs&&dfs.lookup?dfs.lookup(0):null;desc=df&&df.lookup(PN("FontDescriptor"));f.dw=1000;var dwv=df&&nv(df.lookup(PN("DW")));if(dwv!=null)f.dw=dwv;
+      var W=df&&df.lookup(PN("W"));
+      if(W&&W.asArray){var arr=W.asArray(),i=0;while(i<arr.length){var c1=nv(ctx.lookup(arr[i])),nx=ctx.lookup(arr[i+1]);if(c1==null)break;if(nx&&nx.asArray){var ws=nx.asArray();for(var k=0;k<ws.length;k++)f.w[c1+k]=nv(ctx.lookup(ws[k]));i+=2}else{var c2=nv(nx),wv=nv(ctx.lookup(arr[i+2]));for(var cc=c1;cc<=c2&&cc-c1<65536;cc++)f.w[cc]=wv;i+=3}}}
+      var encO=L("Encoding");f.len=2;f.ident=true;
+      if(encO&&!(encO instanceof P.PDFName)){var eb=sBytes(encO);if(eb){var cm=parseCMap(lat(eb,0,eb.length));if(cm.space.length)f.space=cm.space;f.cidR=cm.cidR;f.cidM=cm.cid;f.ident=false}}
+      else if(encO&&!/^Identity-[HV]$/.test(nmv(encO)))f.ident=false;
+    }else{
+      desc=L("FontDescriptor");var fc=nv(L("FirstChar"))||0,Wd=L("Widths");
+      if(Wd&&Wd.asArray){var wa=Wd.asArray();for(var k2=0;k2<wa.length;k2++)f.w[fc+k2]=nv(ctx.lookup(wa[k2]))}
+      if(desc){var mw=nv(desc.lookup(PN("MissingWidth")));if(mw!=null)f.dw=mw}
+      if(sub==="Type3"){var FM=L("FontMatrix");if(FM&&FM.asArray){var f0=nv(ctx.lookup(FM.asArray()[0]));if(f0)f.fm=f0}}
+      var flags=desc?nv(desc.lookup(PN("Flags")))||0:0,encD=L("Encoding"),tab=encTable(sub==="TrueType"?"WinAnsiEncoding":"StandardEncoding");
+      if(encD instanceof P.PDFName)tab=encTable(nmv(encD));
+      else if(encD&&encD.lookup){var be=encD.lookup(PN("BaseEncoding"));if(be)tab=encTable(nmv(be));var dif=encD.lookup(PN("Differences"));
+        if(dif&&dif.asArray){tab=tab.slice();var cd=0;dif.asArray().forEach(function(it){var v=ctx.lookup(it),nn=nv(v);if(nn!=null)cd=nn;else{tab[cd]=gName(nmv(v));cd++}})}}
+      for(var q=0;q<256;q++)if(tab[q])f.uni.set(q,tab[q]);
+      f.std=STD14[f.base.replace(/,/g,"-")]||STD14[f.base.split(",")[0]]||null;
+      f.symbolic=!!(flags&4);
+    }
+    var tu=L("ToUnicode");
+    if(tu&&!(tu instanceof P.PDFName)){var tb=sBytes(tu);if(tb){var cm2=parseCMap(lat(tb,0,tb.length));cm2.uni.forEach(function(v,kk){f.uni.set(kk,v)});f.hasTU=cm2.uni.size>0;if(sub==="Type0"&&!f.space&&cm2.space.length&&!f.ident)f.space=cm2.space}}
+    if(desc){var as=nv(desc.lookup(PN("Ascent"))),ds=nv(desc.lookup(PN("Descent")));if(as>0)f.asc=as/1000;if(ds<0)f.desc=ds/1000;
+      var fw=nv(desc.lookup(PN("FontWeight")))||0,fl=nv(desc.lookup(PN("Flags")))||0;f.bold=fw>=600||!!(fl&262144);f.ital=!!(fl&64)||(nv(desc.lookup(PN("ItalicAngle")))||0)!==0;f.serif=!!(fl&2);f.mono=!!(fl&1);
+      f.emb=!!(desc.get(PN("FontFile"))||desc.get(PN("FontFile2"))||desc.get(PN("FontFile3")))}
+  }catch(x){f.bad=true}
+  var bn=f.base;if(/Bold|Black|Heavy|Semibold|Demi/i.test(bn))f.bold=true;if(/Italic|Oblique/i.test(bn))f.ital=true;if(/Courier|Mono|Consol/i.test(bn))f.mono=true;
+  if(/Times|Serif|Roman|Georgia|Garamond|Cambria|Book|Minion|Palatino|Century/i.test(bn)&&!/Sans/i.test(bn))f.serif=true;if(/Sans|Arial|Helvetica|Verdana|Calibri|Tahoma|Segoe/i.test(bn))f.serif=false;
+  if(!(f.asc>0.3&&f.asc<1.3))f.asc=0.8;if(!(f.desc<0&&f.desc>-0.6))f.desc=-0.2;
+  fontCache.set(fd,f);return f;
+}
+var stdEmb={};
+function stdWidth(f,code){
+  var P=PDFLib;if(!f.std)return null;f.sw=f.sw||{};if(f.sw[code]!=null)return f.sw[code];var w=null;
+  try{var e=stdEmb[f.std]||(stdEmb[f.std]=P.StandardFontEmbedder.for(f.std));var u=f.uni.get(code);if(u)w=e.widthOfTextAtSize(u,1000)}catch(x){w=null}
+  if(w==null)w=f.std.indexOf("Courier")===0?600:500;f.sw[code]=w;return w;
+}
+function fWidth(f,code,cid){
+  var w=f.sub==="Type0"?f.w[cid]:f.w[code];
+  if((w==null||(w===0&&f.std))&&f.sub!=="Type0"&&f.std)w=stdWidth(f,code);
+  if(w==null)w=f.dw||(f.sub==="Type0"?1000:0);
+  return f.sub==="Type3"?w*f.fm*1000:w;
+}
+function codesOf(f,bytes){
+  var out=[],i=0,n=bytes.length;
+  if(f.sub!=="Type0"){for(;i<n;i++)out.push([bytes[i],1]);return out}
+  if(f.space&&f.space.length){
+    while(i<n){var Lh=0;
+      for(var l=1;l<=4&&!Lh;l++){if(i+l>n)break;for(var k=0;k<f.space.length;k++){var r=f.space[k];if(r.len!==l)continue;var ok=true;for(var j=0;j<l;j++){if(bytes[i+j]<r.lo[j]||bytes[i+j]>r.hi[j]){ok=false;break}}if(ok){Lh=l;break}}}
+      if(!Lh)Lh=Math.min(2,n-i)||1;var c=0;for(var j2=0;j2<Lh;j2++)c=c*256+bytes[i+j2];out.push([c,Lh]);i+=Lh}
+    return out}
+  for(;i+1<n;i+=2)out.push([bytes[i]<<8|bytes[i+1],2]);if(i<n)out.push([bytes[i],1]);return out;
+}
+function cidOf(f,code){if(f.sub!=="Type0"||f.ident)return code;if(f.cidM&&f.cidM.has(code))return f.cidM.get(code);if(f.cidR)for(var i=0;i<f.cidR.length;i++){var r=f.cidR[i];if(code>=r[0]&&code<=r[1])return r[2]+code-r[0]}return code}
+/* The codes this font needs to write the text, or null if any letter is missing from it. */
+function encodeIn(f,text){
+  if(!f||f.bad||f.sub==="Type3")return null;
+  if(!f.inv){f.inv=new Map();var subsetOnly=f.subset||(f.emb&&!f.hasTU);f.uni.forEach(function(u,code){if(!u||u.length!==1)return;if(subsetOnly&&!f.used.has(code)&&!(f.hasTU&&f.sub==="Type0"))return;if(f.sub!=="Type0"&&f.w[code]===0)return;if(!f.inv.has(u))f.inv.set(u,code)})}
+  var out=[],chars=Array.from(String(text));
+  for(var i=0;i<chars.length;i++){var ch=chars[i],c=f.inv.get(ch);if(c==null&&ch==="\u00a0")c=f.inv.get(" ");if(c==null)return null;out.push(c)}
+  var hx="";out.forEach(function(c){var h=c.toString(16);var w=f.sub==="Type0"?4:2;while(h.length<w)h="0"+h;hx+=h});
+  return hx;
+}
+
+/* ---------- following the drawing instructions ---------- */
+function resGet(res,cat,name){if(!res||typeof res.lookup!=="function")return null;try{var d=res.lookup(PN(cat));if(!d||typeof d.lookup!=="function")return null;return{raw:d.get(PN(name)),obj:d.lookup(PN(name))}}catch(x){return null}}
+function cmyk(c,m,y,k){return[(1-c)*(1-k),(1-m)*(1-k),(1-y)*(1-k)]}
+function quadOf(M){return[mpt(M,0,0),mpt(M,1,0),mpt(M,1,1),mpt(M,0,1)]}
+function gid(g){return g.sk+"|"+g.oi+"|"+g.si+"|"+g.ci}
+PE.gid=gid;
+function contentBytes(ctx,node){
+  var cont=null;try{cont=node.Contents()}catch(x){}var parts=[];
+  if(cont){var arr=cont.asArray?cont.asArray().map(function(r){return ctx.lookup(r)}):[cont];arr.forEach(function(s){var b=sBytes(s);if(b)parts.push(b)})}
+  var tot=0;parts.forEach(function(b){tot+=b.length+1});var all=new Uint8Array(tot),o=0;parts.forEach(function(b){all.set(b,o);o+=b.length;all[o++]=10});
+  return all;
+}
+function scanNode(ctx,node){
+  var out={glyphs:[],imgs:[],paths:[],streams:{},inst:{}},res=null;try{res=node.Resources()}catch(x){}
+  runCS(ctx,out,"p",contentBytes(ctx,node),res,null,0,{},null);
+  return out;
+}
+PE.scanNode=scanNode;
+function runCS(ctx,out,key,bytes,res,gs0,depth,seen,xi){
+  var P=PDFLib,ops=lexCS(bytes);if(!out.streams[key])out.streams[key]={bytes:bytes,ops:ops,res:res,xo:xi&&xi.xo,pkey:xi&&xi.pkey,name:xi&&xi.name};out.inst[key]=(out.inst[key]||0)+1;
+  var inst=out.inst[key];
+  var gs=gs0?Object.assign({},gs0):{ctm:[1,0,0,1,0,0],font:null,fname:"",fref:null,fs:0,tc:0,tw:0,th:1,tl:0,rise:0,tr:0,fill:[0,0,0]};
+  var stack=[],tm=[1,0,0,1,0,0],tlm=tm,pth=null,PP=function(x,y){if(!pth)pth={s:oi,pts:[],clip:false};pth.pts.push(mpt(gs.ctm,x,y))};
+  for(var oi=0;oi<ops.length;oi++){
+    var op=ops[oi],a=op.a,A=function(k){var t=a[k];return t&&t.t==="#"?t.v:0};
+    switch(op.op){
+      case"q":stack.push(Object.assign({},gs));break;
+      case"Q":if(stack.length)gs=stack.pop();break;
+      case"cm":gs.ctm=mmul([A(0),A(1),A(2),A(3),A(4),A(5)],gs.ctm);break;
+      case"BT":tm=[1,0,0,1,0,0];tlm=tm;break;
+      case"Tf":var fr=a[0]&&a[0].t==="n"?resGet(res,"Font",a[0].v):null;gs.font=fr&&fr.obj?loadFont(ctx,fr.obj):null;gs.fname=a[0]&&a[0].v||"";gs.fref=fr&&fr.raw||null;gs.fs=A(1);break;
+      case"Tc":gs.tc=A(0);break;case"Tw":gs.tw=A(0);break;case"Tz":gs.th=A(0)/100;break;case"TL":gs.tl=A(0);break;case"Ts":gs.rise=A(0);break;case"Tr":gs.tr=A(0);break;
+      case"Td":tlm=mmul([1,0,0,1,A(0),A(1)],tlm);tm=tlm;break;
+      case"TD":gs.tl=-A(1);tlm=mmul([1,0,0,1,A(0),A(1)],tlm);tm=tlm;break;
+      case"Tm":tlm=[A(0),A(1),A(2),A(3),A(4),A(5)];tm=tlm;break;
+      case"T*":tlm=mmul([1,0,0,1,0,-gs.tl],tlm);tm=tlm;break;
+      case"Tj":tm=showT(out,key,inst,oi,gs,tm,a[0]?[a[0]]:[]);break;
+      case"TJ":tm=showT(out,key,inst,oi,gs,tm,a[0]&&a[0].t==="a"?a[0].v:[]);break;
+      case"'":tlm=mmul([1,0,0,1,0,-gs.tl],tlm);tm=tlm;tm=showT(out,key,inst,oi,gs,tm,a[0]?[a[0]]:[]);break;
+      case'"':gs.tw=A(0);gs.tc=A(1);tlm=mmul([1,0,0,1,0,-gs.tl],tlm);tm=tlm;tm=showT(out,key,inst,oi,gs,tm,a[2]?[a[2]]:[]);break;
+      case"g":gs.fill=[A(0),A(0),A(0)];break;
+      case"rg":gs.fill=[A(0),A(1),A(2)];break;
+      case"k":gs.fill=cmyk(A(0),A(1),A(2),A(3));break;
+      case"cs":gs.fill=[0,0,0];break;
+      case"sc":case"scn":var nums=a.filter(function(t){return t.t==="#"}).map(function(t){return t.v});if(nums.length===1)gs.fill=[nums[0],nums[0],nums[0]];else if(nums.length===3)gs.fill=nums;else if(nums.length===4)gs.fill=cmyk(nums[0],nums[1],nums[2],nums[3]);break;
+      case"m":case"l":PP(A(0),A(1));break;
+      case"c":PP(A(0),A(1));PP(A(2),A(3));PP(A(4),A(5));break;
+      case"v":case"y":PP(A(0),A(1));PP(A(2),A(3));break;
+      case"re":PP(A(0),A(1));PP(A(0)+A(2),A(1));PP(A(0)+A(2),A(1)+A(3));PP(A(0),A(1)+A(3));break;
+      case"h":break;
+      case"W":case"W*":if(pth)pth.clip=true;break;
+      case"S":case"s":case"f":case"F":case"f*":case"B":case"B*":case"b":case"b*":case"n":if(pth){pth.e=oi;pth.sk=key;pth.inst=inst;if(op.op!=="n"||pth.clip)out.paths.push(pth)}pth=null;break;
+      case"BI":out.imgs.push({q:quadOf(gs.ctm),sk:key,inline:true});break;
+      case"Do":
+        var xr=a[0]&&a[0].t==="n"?resGet(res,"XObject",a[0].v):null,xo=xr&&xr.obj;if(!xo||!xo.dict)break;
+        var st=nmv(xo.dict.lookup(PN("Subtype")));
+        if(st==="Image")out.imgs.push({q:quadOf(gs.ctm),sk:key,name:a[0].v,ref:xr.raw,obj:xo});
+        else if(st==="Form"&&depth<8){
+          var rk=xr.raw?String(xr.raw):a[0].v;if(seen[rk])break;
+          var M=[1,0,0,1,0,0],fm=xo.dict.lookup(PN("Matrix"));if(fm&&fm.asArray){var mm=fm.asArray().map(function(v){return nv(ctx.lookup(v))||0});if(mm.length===6)M=mm}
+          var fb=sBytes(xo);if(!fb)break;var fres=xo.dict.lookup(PN("Resources"))||res,s2=Object.assign({},seen);s2[rk]=1;
+          var g2=Object.assign({},gs);g2.ctm=mmul(M,gs.ctm);
+          runCS(ctx,out,key+">"+a[0].v,fb,fres,g2,depth+1,s2,{xo:xo,pkey:key,name:a[0].v});
+        }
+        break;
+    }
+  }
+}
+function showT(out,key,inst,oi,gs,tm,items){
+  var f=gs.font,fs=gs.fs,th=gs.th;
+  for(var si=0;si<items.length;si++){
+    var it=items[si];
+    if(it.t==="#"){tm=mmul([1,0,0,1,-it.v/1000*fs*th,0],tm);continue}
+    if(it.t!=="s"||!f)continue;
+    var codes=codesOf(f,it.v);
+    for(var ci=0;ci<codes.length;ci++){
+      var code=codes[ci][0],L=codes[ci][1],cid=cidOf(f,code),w0=fWidth(f,code,cid);
+      var base=[fs*th,0,0,fs,0,gs.rise],trm=mmul(mmul(base,tm),gs.ctm);
+      var sp=L===1&&code===32?1:0,tx=(w0/1000*fs+gs.tc+sp*gs.tw)*th,adv=w0/1000;
+      var uni=f.uni.get(code);if(uni==null)uni=f.sub==="Type0"?"":(code>=32&&code<127?String.fromCharCode(code):"");
+      f.used.add(code);
+      var tm2=mmul([1,0,0,1,tx,0],tm),trm2=mmul(mmul(base,tm2),gs.ctm);
+      out.glyphs.push({sk:key,inst:inst,oi:oi,si:si,ci:ci,code:code,len:L,uni:uni,q:[mpt(trm,0,f.desc),mpt(trm,adv,f.desc),mpt(trm,adv,f.asc),mpt(trm,0,f.asc)],o:[trm[4],trm[5]],e:[trm2[4],trm2[5]],trm:trm,w0:w0,fs:fs,tc:gs.tc,tw:gs.tw,th:th,sp:sp,f:f,fname:gs.fname,fref:gs.fref,col:gs.fill.slice(),tr:gs.tr});
+      tm=tm2;
+    }
+  }
+  return tm;
+}
+
+/* ---------- lines of words ("pieces") ---------- */
+function colKey(c){return c.map(function(v){return Math.round(v*40)}).join(",")}
+function pieceStr(gl,ids){
+  var s="",prev=null;
+  ids.forEach(function(i){var g=gl[i];
+    if(prev){var ux=prev.trm[0],uy=prev.trm[1],L=Math.hypot(ux,uy)||1,sz=Math.hypot(prev.trm[2],prev.trm[3])||1,along=((g.o[0]-prev.e[0])*ux+(g.o[1]-prev.e[1])*uy)/L;
+      if(along>0.22*sz&&g.uni!==" "&&s.slice(-1)!==" ")s+=" "}
+    s+=g.uni;prev=g});
+  return s;
+}
+function buildPieces(gl){
+  var ps=[],cur=null;
+  for(var i=0;i<gl.length;i++){
+    var g=gl[i];if(g.tr===3||g.tr===7||!g.f)continue;
+    var dx=g.trm[0],dy=g.trm[1],L=Math.hypot(dx,dy)||1,ux=dx/L,uy=dy/L,sz=Math.hypot(g.trm[2],g.trm[3])||Math.abs(g.fs)||1,ck=colKey(g.col),nw=true;
+    if(cur&&cur.f===g.f&&cur.inst===g.inst&&Math.abs(cur.sz-sz)<=0.06*sz&&cur.ck===ck&&cur.ux*ux+cur.uy*uy>0.995){
+      var vx=g.o[0]-cur.ex,vy=g.o[1]-cur.ey,along=vx*ux+vy*uy,perp=-vx*uy+vy*ux;
+      if(Math.abs(perp)<0.3*sz&&along>-0.5*sz&&along<0.9*sz)nw=false;
+    }
+    if(nw){cur={ids:[],f:g.f,inst:g.inst,sz:sz,ux:ux,uy:uy,ck:ck,col:g.col};ps.push(cur)}
+    cur.ids.push(i);cur.ex=g.e[0];cur.ey=g.e[1];
+  }
+  var out=[];
+  ps.forEach(function(p){
+    var ids=p.ids;while(ids.length&&/^\s*$/.test(gl[ids[0]].uni))ids.shift();while(ids.length&&/^\s*$/.test(gl[ids[ids.length-1]].uni))ids.pop();
+    if(!ids.length)return;var str=pieceStr(gl,ids);if(!/[^\s_]/.test(str))return;
+    var g0=gl[ids[0]],gN=gl[ids[ids.length-1]],len=(gN.e[0]-g0.o[0])*p.ux+(gN.e[1]-g0.o[1])*p.uy;
+    out.push({ids:ids.map(function(i){return gid(gl[i])}),gi:ids,str:str,f:p.f,sz:p.sz,ux:p.ux,uy:p.uy,col:p.col,o:g0.o,len:Math.max(len,p.sz*0.3),trm:g0.trm,pk:gid(g0)+"#"+g0.inst,inst:g0.inst});
+  });
+  return out;
+}
+PE.buildPieces=buildPieces;
+
+/* ==========================================================================
+   Changing the words already in the PDF: the "Edit text" tool, Find and replace, Black-out.
+   A changed line is kept as an item (t:"words") that remembers which letters of the PDF it replaces.
+   On screen the old letters are covered with the paper's colour; when saving they are really removed.
+   ========================================================================== */
+function hex6(c){return"#"+c.map(function(v){var h=Math.max(0,Math.min(255,Math.round(v*255))).toString(16);return h.length<2?"0"+h:h}).join("")}
+function famCss(f){return f==="serif"?"'Times New Roman',Times,serif":f==="mono"?"'Courier New',Courier,monospace":"Helvetica,Arial,sans-serif"}
+var mcv2=null;
+function wMeasure(o){mcv2=mcv2||document.createElement("canvas");var c=mcv2.getContext("2d");c.font=(o.it?"italic ":"")+(o.b?"bold ":"")+"100px "+famCss(o.fam);return c.measureText(o.s||"").width/100*o.fs}
+function wLayout(o){
+  var T=Math.max(o.ascR*o.fs0,o.ascR*o.fs),B=Math.max(o.dscR*o.fs0,o.dscR*o.fs),W=Math.max(o.L,wMeasure(o)+1,o._wmin||0),h=T+B,r=o.a*Math.PI/180,ux=Math.cos(r),uy=Math.sin(r),vx=-uy,vy=ux;
+  var tlx=o.bx-vx*T,tly=o.by-vy*T;o.T=T;o.w=W;o.h=h;o.cx=tlx+ux*W/2+vx*h/2;o.cy=tly+uy*W/2+vy*h/2;
+}
+PE.wLayout=wLayout;
+function wInner(o){
+  var mTop=o.T-o.ascR*o.fs0,mH=(o.ascR+o.dscR)*o.fs0,bg=o.mask||"#ffffff";
+  var h='<div class="wm" style="left:0;top:'+(mTop/o.h*100)+"%;width:"+(Math.min(Math.max(o.L,o._wmin||0)+0.8,o.w)/o.w*100)+"%;height:"+(mH/o.h*100)+"%;background:"+bg+(o.s?"":";outline:1px dashed #94a3b8")+'"></div>';
+  if(o.s)h+='<svg viewBox="0 0 '+o.w+" "+o.h+'" preserveAspectRatio="none" style="position:absolute;left:0;top:0;overflow:visible"><text x="0" y="'+o.T+'" font-family="'+esc(famCss(o.fam))+'" font-size="'+o.fs+'" fill="'+o.col+'"'+(o.b?' font-weight="bold"':"")+(o.it?' font-style="italic"':"")+' style="white-space:pre">'+esc(o.s)+"</text></svg>";
+  return h;
+}
+PE.wInner=wInner;
+
+/* ---------- what you see is what you save ----------
+   A page with changed lines or black-outs is shown from a one-page copy that has the changes really made
+   (the old letters taken out, the new ones written in the PDF's font), built the same way as when saving. */
+function pvObjs(p){return S.objs.filter(function(o){return o.pg===p.id&&((o.t==="words"&&!o.ocr)||o.t==="black")})}
+function pvSig(p){var os=pvObjs(p);if(!os.length)return"";return JSON.stringify(os.map(function(o){return o.t==="words"?[o.ids.length,o.ids[0],o.s,o.fs,o.col,o.mask]:[Math.round(o.cx*10),Math.round(o.cy*10),Math.round(o.w*10),Math.round(o.h*10),o.a]}))}
+var pvCache={};
+function pvGet(p,sig){
+  var k=p.src+":"+p.i,c=pvCache[k];if(c&&c.sig===sig)return c.pr;
+  var objs=JSON.parse(JSON.stringify(pvObjs(p))),old=c;
+  var pr=(async function(){
+    var P=await lib("pdflib"),s=S.srcs[p.src],src=await srcDoc(s),pv=await P.PDFDocument.create(),cp=await pv.copyPages(src,[p.i]);pv.addPage(cp[0]);
+    var info={lost:0,std:0,words:0,gone:0,annots:0,paths:0,removed:0,flat:[]};await pageEdits(P,pv,0,s,p,geo[k],objs,info,p.i);
+    var b=await pv.save();return await openPdfjs(b);
+  })();
+  pvCache[k]={sig:sig,pr:pr};
+  pr.then(function(){if(old)old.pr.then(function(d){setTimeout(function(){try{d.destroy()}catch(x){}},3000)},function(){})},function(){});
+  return pr;
+}
+/* while a line on this page is being typed, the page picture stays as it is */
+function curSig(p,el){if(S.edit){var eo=objById(S.edit);if(eo&&eo.pg===p.id&&el._sigShown!=null)return el._sigShown}return pvSig(p)}
+function pvShown(o){var p=pageById(o.pg),el=p&&pgEl(p.id);return!!(el&&el._done&&el._sigShown&&el._sigShown===pvSig(p))}
+function pvRefresh(){pagesEl.querySelectorAll(".pg").forEach(function(el){if(el._key)renderPage(el)})}
+PE.pvSig=pvSig;PE.pvGet=pvGet;
+
+/* the lines of words on a page, read once and kept */
+function wGeo(pc,G){
+  var vp=G.vp0,B0=vp.convertToViewportPoint(pc.o[0],pc.o[1]),L=Math.max(pc.len,0.01),B1=vp.convertToViewportPoint(pc.o[0]+pc.ux*L,pc.o[1]+pc.uy*L),dx=B1[0]-B0[0],dy=B1[1]-B0[1],a=Math.atan2(dy,dx)*180/Math.PI;
+  a=((a%360)+360)%360;[0,90,180,270,360].forEach(function(k){if(Math.abs(a-k)<0.05)a=k%360});
+  var f=pc.f;
+  return{str:pc.str,ids:pc.ids,pk:pc.pk,sz:pc.sz,col:hex6(pc.col),fam:f.mono?"mono":f.serif?"serif":"sans",b:!!f.bold,it:!!f.ital,L:pc.len,ascR:f.asc,dscR:-f.desc,bx:B0[0],by:B0[1],a:a};
+}
+async function srcDoc(s){var P=await lib("pdflib");if(!s.ld)s.ld=P.PDFDocument.load(s.bytes,{updateMetadata:false,ignoreEncryption:true});return await s.ld}
+function loadWords(p){
+  var k=p.src+":"+p.i,G=geo[k],s=S.srcs[p.src];if(!G||!s)return Promise.resolve([]);if(G.wp)return Promise.resolve(G.wp);if(G.wpP)return G.wpP;
+  G.wpP=(async function(){
+    if(s.kind==="pic"){G.wp=[];return G.wp}
+    var d=await srcDoc(s);if(d.isEncrypted){G.wp=[];G.wpErr="locked";return G.wp}var sc=scanNode(d.context,d.getPage(p.i).node);G.nimg=sc.imgs.length;
+    G.wp=buildPieces(sc.glyphs).map(function(pc){return wGeo(pc,G)});return G.wp;
+  })().catch(function(x){G.wp=[];G.wpErr=String(x&&x.message||x);return G.wp});
+  return G.wpP;
+}
+PE.loadWords=loadWords;
+function wBoxGeo(pc){var T=pc.ascR*pc.sz,B=pc.dscR*pc.sz,r=pc.a*Math.PI/180,ux=Math.cos(r),uy=Math.sin(r),vx=-uy,vy=ux,h=T+B;return{cx:pc.bx-vx*T+ux*pc.L/2+vx*h/2,cy:pc.by-vy*T+uy*pc.L/2+vy*h/2,w:pc.L,h:h,a:pc.a}}
+function wordsBoxes(p,ov){
+  var G=geo[p.src+":"+p.i];if(!G)return;
+  if(!G.wp){if(S.srcs[p.src]&&S.srcs[p.src].kind!=="pic")loadWords(p).then(function(){S.tool==="words"&&redrawPage(p)});return}
+  var done={};S.objs.forEach(function(o){if(o.t==="words"&&o.pg===p.id)done[o.pk]=1});
+  G.wp.forEach(function(pc){if(done[pc.pk])return;var e=document.createElement("div");e.className="wb"+(S.hits&&S.hits.has(pc.pk)?" hit":"");posObj(e,wBoxGeo(pc),p);ov.appendChild(e)});
+}
+function wHit(pcs,x,y){
+  var best=null,ba=1e12;
+  pcs.forEach(function(pc){var r=pc.a*Math.PI/180,ux=Math.cos(r),uy=Math.sin(r),vx=-uy,vy=ux,dx=x-pc.bx,dy=y-pc.by,al=dx*ux+dy*uy,pp=dx*vx+dy*vy,T=pc.ascR*pc.sz,B=pc.dscR*pc.sz,pad=Math.max(2,pc.sz*0.15);
+    if(al>=-pad&&al<=pc.L+pad&&pp>=-T-pad&&pp<=B+pad){var ar=pc.L*(T+B);if(ar<ba){ba=ar;best=pc}}});
+  return best;
+}
+function newWords(p,pc){
+  var o={id:uid("o"),pg:p.id,t:"words",ids:pc.ids,pk:pc.pk,orig:pc.str,s:pc.str,fs:pc.sz,fs0:pc.sz,col:pc.col,col0:pc.col,fam:pc.fam,fam0:pc.fam,b:pc.b,it:pc.it,L:pc.L,ascR:pc.ascR,dscR:pc.dscR,bx:pc.bx,by:pc.by,a:pc.a,mask:null};
+  if(pc.ocr){o.ocr=true;o.mask=pc.bg||null}
+  wLayout(o);return o;
+}
+async function wordsTap(p,X,Y){
+  var s=S.srcs[p.src];
+  if(!s){toast("This page has no words to change. Use Add text to add some.",7000);return}
+  var b=toBase(p,X,Y),pcs=await loadWords(p);
+  if(await isScan(p)){await offerRead(p);return}
+  if(!pcs.length){toast(geo[p.src+":"+p.i].wpErr?"The words on this page couldn't be read.":"There are no words on this page that can be changed. Use Add text to add some.",7000);return}
+  var ex=S.objs.filter(function(o){return o.t==="words"&&o.pg===p.id}),hitO=null;
+  ex.forEach(function(o){if(!hitO&&wHit([{bx:o.bx,by:o.by,a:o.a,L:Math.max(o.L,o.w),ascR:o.ascR,dscR:o.dscR,sz:o.fs0}],b[0],b[1]))hitO=o});
+  if(hitO){startEdit(hitO);return}
+  var pc=wHit(pcs,b[0],b[1]);
+  if(!pc){toast("Tap right on the words you want to change.");return}
+  var o=newWords(p,pc);S.objs.push(o);if(!o.ocr)o.mask=wSample(p,o);startEdit(o);
+}
+PE.wordsTap=wordsTap;PE.newWords=newWords;
+
+/* the colour of the paper right around the words, so covering them on screen doesn't show */
+function wSample(p,o){
+  try{
+    var el=pgEl(p.id),cv=el&&el.querySelector("canvas.r");if(!cv||!cv.width||!el._done)return null;
+    var k=cv.width/el.clientWidth,cx=cv.getContext("2d"),r=o.a*Math.PI/180,ux=Math.cos(r),uy=Math.sin(r),vx=-uy,vy=ux,T=o.ascR*o.fs0,B=o.dscR*o.fs0,pad=Math.max(1.5,o.fs0*0.12),cnt={},best=null,bn=0;
+    var pts=[];for(var i=0;i<=10;i++){var al=-pad+(o.L+2*pad)*i/10;pts.push([al,-T-pad],[al,B+pad])}for(var j=0;j<=4;j++){var pp=-T+(T+B)*j/4;pts.push([-pad,pp],[o.L+pad,pp])}
+    pts.forEach(function(q){var X=o.bx+ux*q[0]+vx*q[1],Y=o.by+uy*q[0]+vy*q[1],d=toDisp(p,X,Y),px=Math.round(d[0]*Z*k),py=Math.round(d[1]*Z*k);if(px<0||py<0||px>=cv.width||py>=cv.height)return;
+      var v=cx.getImageData(px,py,1,1).data,key=(v[0]>>3)+","+(v[1]>>3)+","+(v[2]>>3);cnt[key]=cnt[key]||{n:0,c:[v[0],v[1],v[2]]};cnt[key].n++;if(cnt[key].n>bn){bn=cnt[key].n;best=cnt[key].c}});
+    return best?hex6(best.map(function(v){return v/255})):null;
+  }catch(x){return null}
+}
+function afterRender(p,el){var ch=false;S.objs.forEach(function(o){if(o.t==="words"&&o.pg===p.id&&!o.mask&&!o.ocr){o.mask=wSample(p,o);if(o.mask)ch=true}});if(ch)redrawPage(p)}
+
+/* typing in a changed line */
+function mountWords(o,e,p){
+  if(o._wmin==null)o._wmin=o.w;
+  e.innerHTML=wInner(o).replace(/<svg[\s\S]*<\/svg>/,"");
+  var inp=document.createElement("input");inp.className="wi";inp.type="text";inp.value=o.s||"";inp.setAttribute("aria-label","Change these words");inp.spellcheck=true;inp.setAttribute("autocomplete","off");
+  var fit=function(){o.s=inp.value;wLayout(o);posObj(e,o,p);inp.style.top=((o.T-o.ascR*o.fs)*Z-2)+"px";inp.style.height=((o.ascR+o.dscR)*o.fs*Z+4)+"px";inp.style.width=Math.max(o.w*Z+8,60)+"px";inp.style.fontSize=o.fs*Z+"px";inp.style.color=o.col;inp.style.fontFamily=famCss(o.fam);inp.style.fontWeight=o.b?"bold":"normal";inp.style.fontStyle=o.it?"italic":"normal";inp.style.background=o.mask||"#fff";var m=e.querySelector(".wm");if(m){m.style.width=(Math.min(Math.max(o.L,o._wmin||0)+0.8,o.w)/o.w*100)+"%"}};
+  inp.oninput=fit;
+  inp.onkeydown=function(k){if(k.key==="Enter"||k.key==="Escape"){k.preventDefault();finishEdit()}k.stopPropagation()};
+  var born=Date.now(),foc=function(){try{inp.focus({preventScroll:true});inp.setSelectionRange(inp.value.length,inp.value.length)}catch(x){}};
+  inp.onblur=function(){setTimeout(function(){if(S.edit!==o.id||!inp.isConnected||document.activeElement===inp||$("otb").contains(document.activeElement))return;if(Date.now()-born<400){foc();return}finishEdit()},120)};
+  e.appendChild(inp);fit();foc();setTimeout(function(){document.activeElement!==inp&&inp.isConnected&&foc()},30);
+}
+function finishWords(o,p){
+  var inp=pagesEl.querySelector('.ob[data-oid="'+o.id+'"] input.wi');
+  var c=cleanText(inp?inp.value:String(o.s||""));if(c.bad.length)toast("These letters can't go in the PDF and were left out: "+c.bad.join(" "),7000);
+  o.s=c.s.replace(/\n/g," ").replace(/\s+$/,"").replace(/^\s+/,"");delete o._wmin;wLayout(o);
+  if(o.s===o.orig&&o.fs===o.fs0&&o.col===o.col0&&o.fam===(o.fam0||o.fam)){S.objs=S.objs.filter(function(x){return x.id!==o.id});S.sel===o.id&&(S.sel=null)}
+  commit();p&&redrawPage(p);showOtb();
+}
+function wordsTool(on){S.hits=on?S.hits:null;pagesEl.querySelectorAll(".pg").forEach(function(el){var p=pageById(el.getAttribute("data-id"));p&&drawOv(p,el)})}
+
+/* ---------- Find and replace ---------- */
+function escRe(s){return s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}
+async function findFlow(){
+  if(!S.pages.length){toast("Open a PDF first.");return}
+  if(S.edit)finishEdit();select(null);
+  var r=await ask('<h2>Find and replace</h2><p>Finds words in the PDF\'s own text (one line at a time) and can change every match.</p><label class="small" for="fFind">Find</label><input class="typ" id="fFind" autocomplete="off"><label class="small" for="fRep" style="display:block;margin-top:8px">Replace with (leave empty to only find)</label><input class="typ" id="fRep" autocomplete="off"><label class="row small" style="gap:6px"><input type="checkbox" id="fCase"> Match capital letters exactly</label>',
+    [{k:"",label:"Cancel"},{k:"find",label:"Find",get:function(c){return JSON.stringify({k:"find",f:c.querySelector("#fFind").value,r:c.querySelector("#fRep").value,m:c.querySelector("#fCase").checked})}},{k:"rep",label:"Replace all",pri:true,get:function(c){return JSON.stringify({k:"rep",f:c.querySelector("#fFind").value,r:c.querySelector("#fRep").value,m:c.querySelector("#fCase").checked})}}],
+    function(c){var a=c.querySelector("#fFind"),b=c.querySelector("#fRep");a.focus();a.onkeydown=b.onkeydown=function(e){e.key==="Enter"&&c.querySelector('[data-k="rep"]').click()};var last=PE.lastFind;if(last){a.value=last.f;b.value=last.r;c.querySelector("#fCase").checked=last.m}});
+  if(!r)return;r=JSON.parse(r);PE.lastFind=r;
+  if(!r.f){toast("Type the words to find.");return}
+  var scans=await scanList();
+  if(scans.length){var a=await ask("<h2>"+(scans.length===1?"1 page is a scanned paper":scans.length+" pages are scanned papers")+"</h2><p>Its words are part of a picture. To search "+(scans.length===1?"it":"them")+", Rental HQ first reads the words (a few seconds a page"+(OCR.w?"":"; the first time it gets the reader, about 7 MB")+").</p>",[{k:"",label:"Search without "+(scans.length===1?"it":"them")},{k:"read",label:"Read, then search",pri:true}]);if(a==="read"){var rr=await ocrPages(scans);if(!rr)return}}
+  return await findRun(r.f,r.k==="rep"?r.r:null,r.m);
+}
+async function findRun(f,rep,mc){
+  var re=new RegExp(escRe(f),mc?"g":"gi"),n=0,pages=[],hits=new Set(),made=0,cleaned=rep==null?null:cleanText(rep);
+  if(cleaned&&cleaned.bad.length)toast("These letters can't go in the PDF and were left out: "+cleaned.bad.join(" "),7000);
+  busy(true,"Searching...");
+  try{
+    for(var i=0;i<S.pages.length;i++){
+      var p=S.pages[i];
+      var pcs=await loadWords(p),here=0;
+      pcs.forEach(function(pc){
+        var o=S.objs.filter(function(x){return x.t==="words"&&x.pg===p.id&&x.pk===pc.pk})[0],txt=o?o.s:pc.str,m=txt.match(re);if(!m)return;
+        here+=m.length;hits.add(pc.pk);
+        if(rep!=null){if(!o){o=newWords(p,pc);S.objs.push(o)}o.s=txt.replace(re,function(){return cleaned.s});wLayout(o);made++}
+      });
+      if(here){n+=here;pages.push(i+1)}
+    }
+  }finally{busy(false)}
+  var where=pages.length?(pages.length===1?" on page "+pages[0]:" on pages "+pages.slice(0,-1).join(", ")+" and "+pages[pages.length-1]):"";
+  if(!n){toast('"'+f+'" wasn\'t found in the PDF\'s words.'+(S.pages.some(function(p){var G=geo[p.src+":"+p.i];return G&&!G.ocr&&(S.srcs[p.src].kind==="pic"||(G.wp&&!G.wp.length&&G.nimg))})?" Scanned pages that weren't read can't be searched.":""),7000);return{n:0}}
+  if(rep!=null){S.hits=null;commit();layout();toast("Replaced "+n+" time"+(n===1?"":"s")+where+". Check them, then press Save.",7000);return{n:n,pages:pages}}
+  S.hits=hits;if(S.tool!=="words")setTool("words");else wordsTool(true);
+  toast("Found "+n+" time"+(n===1?"":"s")+where+". They're marked in yellow. Tap one to change it.",8000);
+  var first=S.pages[pages[0]-1],fe=first&&pgEl(first.id);if(fe)scrollEl.scrollTop+=fe.getBoundingClientRect().top-scrollEl.getBoundingClientRect().top-10;
+  return{n:n,pages:pages};
+}
+PE.findRun=findRun;PE.findFlow=findFlow;
+$("bFind").addEventListener("click",function(){findFlow()});
+
+/* ==========================================================================
+   Saving changed words and black-outs for real: the old letters are taken out of the PDF's
+   drawing instructions (not just covered), and the new words are written in the PDF's own font
+   when it has every letter (otherwise in the closest standard font).
+   ========================================================================== */
+function fmtN(v){if(!isFinite(v))v=0;var r=Math.round(v*10000)/10000;if(Math.abs(r)<0.0001)r=0;return String(r)}
+function hexOf(c,L){var h=c.toString(16);while(h.length<L*2)h="0"+h;return h}
+function polyHas(Q,x,y){var s=0;for(var i=0;i<Q.length;i++){var a=Q[i],b=Q[(i+1)%Q.length],c=(b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0]);if(Math.abs(c)<1e-9)continue;var sg=c>0?1:-1;if(!s)s=sg;else if(sg!==s)return false}return true}
+function polysHit(A,B){
+  var ax=[];[A,B].forEach(function(Q){for(var i=0;i<Q.length;i++){var a=Q[i],b=Q[(i+1)%Q.length];ax.push([a[1]-b[1],b[0]-a[0]])}});
+  for(var k=0;k<ax.length;k++){var v=ax[k],a1=1e18,a2=-1e18,b1=1e18,b2=-1e18;
+    A.forEach(function(p){var d=p[0]*v[0]+p[1]*v[1];if(d<a1)a1=d;if(d>a2)a2=d});B.forEach(function(p){var d=p[0]*v[0]+p[1]*v[1];if(d<b1)b1=d;if(d>b2)b2=d});
+    if(a2<b1-1e-6||b2<a1-1e-6)return false}
+  return true;
+}
+PE.polysHit=polysHit;
+function objPoly(o,g,pad){pad=pad||0;var w=o.w/2+pad,h=o.h/2+pad;return[[-w,-h],[w,-h],[w,h],[-w,h]].map(function(c){var v=rot(o.a,c[0],c[1]);return g.vp0.convertToPdfPoint(o.cx+v[0],o.cy+v[1])})}
+function glyphUnder(gl,polys){
+  var q=gl.q,P0=q[0],U=[q[1][0]-P0[0],q[1][1]-P0[1]],V=[q[3][0]-P0[0],q[3][1]-P0[1]],pts=[[.5,.5],[.2,.3],[.8,.3],[.2,.7],[.8,.7]];
+  return pts.some(function(t){var x=P0[0]+U[0]*t[0]+V[0]*t[1],y=P0[1]+U[1]*t[0]+V[1]*t[1];return polys.some(function(b){return polyHas(b,x,y)})});
+}
+function hexRgb(h){var m=/^#?([0-9a-f]{6})$/i.exec(h||""),n=m?parseInt(m[1],16):0;return[(n>>16&255)/255,(n>>8&255)/255,(n&255)/255]}
+/* a show-text instruction rewritten without the removed letters; the gaps keep the other letters exactly where they were */
+function rewriteShow(op,gl,rm){
+  var items=op.op==="TJ"?(op.a[0]&&op.a[0].v||[]):op.op==='"'?[op.a[2]]:[op.a[0]],parts=[],bySi={};
+  gl.forEach(function(g){(bySi[g.si]=bySi[g.si]||[]).push(g)});
+  items.forEach(function(it,si){
+    if(!it)return;if(it.t==="#"){parts.push(fmtN(it.v));return}if(it.t!=="s")return;
+    var gs=(bySi[si]||[]).sort(function(a,b){return a.ci-b.ci}),run="";
+    if(!gs.length){var h="";for(var i=0;i<it.v.length;i++)h+=hexOf(it.v[i],1);parts.push("<"+h+">");return}
+    gs.forEach(function(g){if(rm.has(gid(g))){if(run){parts.push("<"+run+">");run=""}var n=-(g.w0+(g.fs?(g.tc+g.sp*g.tw)*1000/g.fs:0));parts.push(fmtN(n))}else run+=hexOf(g.code,g.len)});
+    if(run)parts.push("<"+run+">");
+  });
+  var tj="["+parts.join(" ")+"] TJ",A=function(k){var t=op.a[k];return t&&t.t==="#"?t.v:0};
+  if(op.op==="'")return"T* "+tj;
+  if(op.op==='"')return fmtN(A(0))+" Tw "+fmtN(A(1))+" Tc T* "+tj;
+  return tj;
+}
+function spliceBytes(bytes,list){
+  list.sort(function(a,b){return a.s-b.s});var enc=new TextEncoder(),parts=[],at=0,tot=0;
+  list.forEach(function(e){if(e.s<at)return;parts.push(bytes.subarray(at,e.s));parts.push(enc.encode(" "+e.txt+" "));at=e.e});parts.push(bytes.subarray(at));
+  parts.forEach(function(b){tot+=b.length});var out=new Uint8Array(tot),o=0;parts.forEach(function(b){out.set(b,o);o+=b.length});return out;
+}
+function catBytes(a){var enc=new TextEncoder(),parts=a.map(function(x){return typeof x==="string"?enc.encode(x):x}),tot=0;parts.forEach(function(b){tot+=b.length});var out=new Uint8Array(tot),o=0;parts.forEach(function(b){out.set(b,o);o+=b.length});return out}
+/* each letter of the new words: its code (as hex), its width, and whether it is a space */
+function lineGlyphs(f,text){
+  if(!f||f.bad||f.sub==="Type3")return null;encodeIn(f,"");
+  var out=[],w=f.sub==="Type0"?4:2,chars=Array.from(String(text));
+  for(var i=0;i<chars.length;i++){var ch=chars[i],c=f.inv.get(ch);if(c==null&&ch==="\u00a0")c=f.inv.get(" ");
+    if(c==null){if(ch===" "||ch==="\u00a0"){out.push({gap:true,w:f.serif?250:278});continue}return null}
+    var h=c.toString(16);while(h.length<w)h="0"+h;out.push({h:h,w:fWidth(f,c,cidOf(f,c)),sp:f.sub!=="Type0"&&c===32})}
+  return out;
+}
+function stdGlyphs(name,text){
+  if(!WINV){WINV=new Map();var t=encTable("WinAnsiEncoding");for(var i=32;i<256;i++)if(t[i]&&!WINV.has(t[i]))WINV.set(t[i],i)}
+  var e=null;try{e=stdEmb[name]||(stdEmb[name]=PDFLib.StandardFontEmbedder.for(name))}catch(x){}
+  var out=[];Array.from(String(text)).forEach(function(ch){var c=WINV.get(ch);if(c==null&&ch==="\u00a0")c=32;if(c==null)return;var w=600;try{w=e?e.widthOfTextAtSize(ch===" "||ch==="\u00a0"?" ":ch,1000):600}catch(x){}out.push({h:hexOf(c,1),w:w,sp:c===32})});
+  return out;
+}
+var WINV=null;
+function stdName(o){var b=o.b,i=o.it;if(o.fam==="serif")return b&&i?"Times-BoldItalic":b?"Times-Bold":i?"Times-Italic":"Times-Roman";if(o.fam==="mono")return b&&i?"Courier-BoldOblique":b?"Courier-Bold":i?"Courier-Oblique":"Courier";return b&&i?"Helvetica-BoldOblique":b?"Helvetica-Bold":i?"Helvetica-Oblique":"Helvetica"}
+
+/* Turns a page into one picture (used when a black-out box lies over a picture, so the picture underneath is really blacked out too). */
+async function flatPic(ctx,s,pi,masks){
+  var pg=await s.doc.getPage(pi+1),v=pg.view,W=v[2]-v[0],H=v[3]-v[1],sc=Math.min(200/72,Math.sqrt(16e6/Math.max(1,W*H))),vp=pg.getViewport({scale:sc,rotation:0});
+  var cv=document.createElement("canvas");cv.width=Math.max(1,Math.ceil(vp.width));cv.height=Math.max(1,Math.ceil(vp.height));var cx=cv.getContext("2d");cx.fillStyle="#fff";cx.fillRect(0,0,cv.width,cv.height);
+  var ro={canvasContext:cx,viewport:vp};try{if(pdfjsLib.AnnotationMode)ro.annotationMode=pdfjsLib.AnnotationMode.DISABLE}catch(x){}
+  await pg.render(ro).promise;
+  masks.forEach(function(m){cx.fillStyle=m.css;m.polys.forEach(function(Q){cx.beginPath();Q.forEach(function(q,i){var d=vp.convertToViewportPoint(q[0],q[1]);i?cx.lineTo(d[0],d[1]):cx.moveTo(d[0],d[1])});cx.closePath();cx.fill();if(m.grow){cx.lineWidth=m.grow*sc;cx.strokeStyle=m.css;cx.stroke()}})});
+  var blob=await new Promise(function(r){cv.toBlob(r,"image/jpeg",0.88)}),jb=new Uint8Array(await blob.arrayBuffer()),w=cv.width,h=cv.height;cv.width=cv.height=0;
+  var ref=ctx.register(ctx.stream(jb,{Type:"XObject",Subtype:"Image",Width:w,Height:h,ColorSpace:"DeviceRGB",BitsPerComponent:8,Filter:"DCTDecode"}));
+  return{ref:ref,ops:"q "+fmtN(W)+" 0 0 "+fmtN(H)+" "+fmtN(v[0])+" "+fmtN(v[1])+" cm /RhqPic Do Q\n"};
+}
+
+/* Applies the changed lines and black-outs of one page, inside the original PDF, before it is copied. */
+async function pageEdits(P,d,pi,s,p,g,objs,info,spi){
+  var ctx=d.context,node=d.getPage(pi).node,sc=scanNode(ctx,node),N=PN;
+  var Wo=objs.filter(function(o){return o.t==="words"}),Bo=objs.filter(function(o){return o.t==="black"});
+  var byId={};sc.glyphs.forEach(function(gl){var k=gid(gl);if(!byId[k])byId[k]=gl});
+  var rm=new Set(),masks=[],texts=[],fontNames=new Map(),fontSet={},nF=0;
+  var fontFor=function(raw){var k=String(raw);if(fontNames.has(k))return fontNames.get(k);var nm="RhqW"+(++nF);fontNames.set(k,nm);fontSet[nm]=raw;return nm};
+  var stdFor=function(name){var nm="RhqS"+name.replace(/[^A-Za-z]/g,"");if(!fontSet[nm])fontSet[nm]=ctx.obj({Type:"Font",Subtype:"Type1",BaseFont:name,Encoding:"WinAnsiEncoding"});return nm};
+  var bp=Bo.map(function(o){return objPoly(o,g,0.5)}),flat=false,dropPaths=[];
+  Wo.forEach(function(o){
+    var gs=(o.ids||[]).map(function(id){return byId[id]});
+    if(!gs.length||gs.some(function(x){return!x})){info.lost++;return}
+    gs.forEach(function(x){rm.add(gid(x))});
+    masks.push({css:o.mask||"#ffffff",polys:gs.map(function(x){return x.q}),grow:0.8});
+    if(!o.s)return;
+    var g0=gs[0],k=o.fs/(o.fs0||o.fs||1),T=g0.trm,tm=[T[0]*k,T[1]*k,T[2]*k,T[3]*k,T[4],T[5]],col=o.col===o.col0?g0.col:hexRgb(o.col),fs=g0.fs||1,tc=g0.tc/fs,tw=g0.tw/fs;
+    var gl=g0.fref?lineGlyphs(g0.f,o.s):null,fname,asc=g0.f.asc,dsc=g0.f.desc;
+    if(gl)fname=fontFor(g0.fref);else{var sn=stdName(o);fname=stdFor(sn);gl=stdGlyphs(sn,o.s);asc=0.75;dsc=-0.22;info.std++}
+    /* letters of the new words that fall under a black-out box are left out too */
+    var x=0,parts=[],run="",kept=0;
+    gl.forEach(function(c){
+      if(c.gap){if(run){parts.push("<"+run+">");run=""}parts.push(fmtN(-c.w));x+=c.w/1000;return}
+      var adv=c.w/1000+tc+(c.sp?tw:0),hide=false;
+      if(bp.length){var q=[mpt(tm,x,dsc),mpt(tm,x+c.w/1000,dsc),mpt(tm,x+c.w/1000,asc),mpt(tm,x,asc)];hide=glyphUnder({q:q},bp)}
+      if(hide){if(run){parts.push("<"+run+">");run=""}parts.push(fmtN(-adv*1000));info.gone++}else{run+=c.h;kept++}
+      x+=adv;
+    });
+    if(run)parts.push("<"+run+">");
+    if(!kept)return;
+    texts.push("BT /"+fname+" 1 Tf "+fmtN(tc)+" Tc "+fmtN(tw)+" Tw 100 Tz 0 Ts 0 Tr "+col.map(fmtN).join(" ")+" rg "+tm.map(fmtN).join(" ")+" Tm ["+parts.join(" ")+"] TJ ET");
+    info.words++;
+  });
+  if(bp.length){
+    masks.push({css:"#000000",polys:bp,grow:0});
+    sc.glyphs.forEach(function(gl){if(glyphUnder(gl,bp)){rm.add(gid(gl));info.gone++}});
+    flat=sc.imgs.some(function(im){return bp.some(function(b){return polysHit(im.q,b)})});
+    var seenP={};sc.paths.forEach(function(pt){var k=pt.sk+"|"+pt.s;if(seenP[k]||pt.clip||!pt.pts.length)return;if(bp.some(function(b){return pt.pts.every(function(q){return polyHas(b,q[0],q[1])})})){seenP[k]=1;dropPaths.push(pt)}});
+    try{var an=node.Annots();if(an)for(var i=an.size()-1;i>=0;i--){var a=an.lookup(i),r=a&&a.lookup&&a.lookup(N("Rect"));if(!r||!r.asArray)continue;var rv=r.asArray().map(function(x){return nv(ctx.lookup(x))||0}),poly=[[rv[0],rv[1]],[rv[2],rv[1]],[rv[2],rv[3]],[rv[0],rv[3]]];if(bp.some(function(b){return polysHit(poly,b)})){an.remove(i);info.annots++}}}catch(x){}
+  }
+  var res;
+  if(flat){
+    var fp=await flatPic(ctx,s,spi==null?pi:spi,masks);
+    res=ctx.obj({XObject:ctx.obj({RhqPic:fp.ref}),Font:ctx.obj({})});
+    node.set(N("Resources"),res);
+    node.set(N("Contents"),ctx.register(ctx.flateStream(catBytes([fp.ops,texts.join("\n")]))));
+    info.flat.push(p);
+  }else{
+    var edits={};
+    var byOp={};sc.glyphs.forEach(function(gl){if(gl.inst!==1)return;var k=gl.sk+"|"+gl.oi;var b=byOp[k]||(byOp[k]={sk:gl.sk,oi:gl.oi,gl:[],hit:false});b.gl.push(gl);if(rm.has(gid(gl)))b.hit=true});
+    Object.keys(byOp).forEach(function(k){var b=byOp[k];if(!b.hit)return;var op=sc.streams[b.sk].ops[b.oi];(edits[b.sk]=edits[b.sk]||[]).push({s:op.s,e:op.e,txt:rewriteShow(op,b.gl,rm)})});
+    dropPaths.forEach(function(pt){var st=sc.streams[pt.sk],a=st.ops[pt.s],z=st.ops[pt.e];if(!a||!z)return;(edits[pt.sk]=edits[pt.sk]||[]).push({s:a.s,e:z.e,txt:""});info.paths++});
+    var need=new Set();Object.keys(edits).forEach(function(k){var x=k;while(x){need.add(x);x=sc.streams[x]&&sc.streams[x].pkey}});
+    var memo=new Map(),xoMemo=new Map();
+    var cl=function(dct){if(!dct)return null;if(memo.has(dct))return memo.get(dct);var c=dct.clone(ctx);memo.set(dct,c);return c};
+    var xoOf=function(orig){var rc=cl(orig);if(xoMemo.has(rc))return xoMemo.get(rc);var x=rc.lookup(N("XObject")),xc=x&&x.clone?x.clone(ctx):ctx.obj({});rc.set(N("XObject"),xc);xoMemo.set(rc,xc);return xc};
+    var pres=sc.streams.p.res;res=pres?cl(pres):ctx.obj({});if(pres)memo.set(pres,res);node.set(N("Resources"),res);
+    need.forEach(function(k){
+      if(k==="p")return;var st=sc.streams[k],xo=st.xo;if(!xo||!xo.dict)return;
+      var nb=edits[k]?spliceBytes(st.bytes,edits[k]):st.bytes,dict={};
+      xo.dict.entries().forEach(function(e){var nm=nmv(e[0]);if(nm==="Length"||nm==="Filter"||nm==="DecodeParms"||nm==="DL")return;dict[nm]=e[1]});
+      var own=xo.dict.lookup(N("Resources"));if(own)dict.Resources=cl(own);
+      var ref=ctx.register(ctx.flateStream(nb,dict));
+      xoOf(sc.streams[st.pkey].res).set(N(st.name),ref);
+    });
+    var root=edits.p?spliceBytes(sc.streams.p.bytes,edits.p):sc.streams.p.bytes;
+    node.set(N("Contents"),ctx.register(ctx.flateStream(catBytes(["q\n",root,"\nQ\n",texts.join("\n")]))));
+  }
+  var fk=Object.keys(fontSet);
+  if(fk.length){var fd=res.lookup(N("Font")),fc=fd&&fd.clone?fd.clone(ctx):ctx.obj({});fk.forEach(function(k){fc.set(N(k),fontSet[k])});res.set(N("Font"),fc)}
+  info.removed+=rm.size;
+}
+PE.pageEdits=pageEdits;
+
+/* ==========================================================================
+   Unlocking a locked PDF for real: every piece of it is decrypted, so the copy is a normal PDF
+   that can be edited (instead of turning the pages into pictures). Works for the standard lock
+   types: RC4 40/128-bit, AES-128 and AES-256. A PDF that needs a password to open still needs it.
+   ========================================================================== */
+var PADPW=[0x28,0xBF,0x4E,0x5E,0x4E,0x75,0x8A,0x41,0x64,0x00,0x4E,0x56,0xFF,0xFA,0x01,0x08,0x2E,0x2E,0x00,0xB6,0xD0,0x68,0x3E,0x80,0x2F,0x0C,0xA9,0xFE,0x64,0x53,0x69,0x7A];
+function md5(msg){
+  var K=md5.K;if(!K){K=md5.K=new Uint32Array(64);for(var z=0;z<64;z++)K[z]=Math.floor(Math.abs(Math.sin(z+1))*4294967296)}
+  var S5=[7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+  var l=msg.length,nb=((l+8)>>6)+1,buf=new Uint8Array(nb*64);buf.set(msg);buf[l]=0x80;var bits=l*8,dv=new DataView(buf.buffer);dv.setUint32(nb*64-8,bits>>>0,true);dv.setUint32(nb*64-4,Math.floor(bits/4294967296),true);
+  var a0=0x67452301,b0=0xefcdab89,c0=0x98badcfe,d0=0x10325476,M=new Uint32Array(16);
+  for(var o=0;o<buf.length;o+=64){for(var j=0;j<16;j++)M[j]=dv.getUint32(o+j*4,true);var A=a0,B=b0,C=c0,D=d0;
+    for(var i=0;i<64;i++){var F,g;if(i<16){F=(B&C)|(~B&D);g=i}else if(i<32){F=(D&B)|(~D&C);g=(5*i+1)%16}else if(i<48){F=B^C^D;g=(3*i+5)%16}else{F=C^(B|~D);g=(7*i)%16}F=(F+A+K[i]+M[g])>>>0;A=D;D=C;C=B;B=(B+((F<<S5[i])|(F>>>(32-S5[i]))))>>>0}
+    a0=(a0+A)>>>0;b0=(b0+B)>>>0;c0=(c0+C)>>>0;d0=(d0+D)>>>0}
+  var out=new Uint8Array(16),ov=new DataView(out.buffer);ov.setUint32(0,a0,true);ov.setUint32(4,b0,true);ov.setUint32(8,c0,true);ov.setUint32(12,d0,true);return out;
+}
+function rc4(key,data){var s=new Uint8Array(256),i,j=0,t;for(i=0;i<256;i++)s[i]=i;for(i=0;i<256;i++){j=(j+s[i]+key[i%key.length])&255;t=s[i];s[i]=s[j];s[j]=t}var out=new Uint8Array(data.length);i=0;j=0;for(var k=0;k<data.length;k++){i=(i+1)&255;j=(j+s[i])&255;t=s[i];s[i]=s[j];s[j]=t;out[k]=data[k]^s[(s[i]+s[j])&255]}return out}
+/* AES (FIPS-197), 128 and 256-bit keys */
+var AES=(function(){
+  var sb=new Uint8Array(256),isb=new Uint8Array(256),x2=new Uint8Array(256),p=1,q=1;
+  var rl=function(v,s){return((v<<s)|(v>>(8-s)))&255};
+  do{p=(p^(p<<1)^(p&0x80?0x1b:0))&255;q^=q<<1;q^=q<<2;q^=q<<4;q&=255;if(q&0x80)q^=0x09;sb[p]=(q^rl(q,1)^rl(q,2)^rl(q,3)^rl(q,4)^0x63)&255}while(p!==1);
+  sb[0]=0x63;for(var i=0;i<256;i++){isb[sb[i]]=i;x2[i]=((i<<1)^(i&0x80?0x1b:0))&255}
+  var mul=function(a,b){var r=0;while(b){if(b&1)r^=a;a=x2[a];b>>=1}return r};
+  var m9=new Uint8Array(256),m11=new Uint8Array(256),m13=new Uint8Array(256),m14=new Uint8Array(256);for(i=0;i<256;i++){m9[i]=mul(i,9);m11[i]=mul(i,11);m13[i]=mul(i,13);m14[i]=mul(i,14)}
+  var TT=null;
+  function tables(){if(TT)return TT;var d0=new Uint32Array(256),d1=new Uint32Array(256),d2=new Uint32Array(256),d3=new Uint32Array(256);
+    for(var x=0;x<256;x++){var s=isb[x],w=(m14[s]<<24|m9[s]<<16|m13[s]<<8|m11[s])>>>0;d0[x]=w;d1[x]=(w>>>8|w<<24)>>>0;d2[x]=(w>>>16|w<<16)>>>0;d3[x]=(w>>>24|w<<8)>>>0}
+    TT={d0:d0,d1:d1,d2:d2,d3:d3};return TT}
+  function expand(key){
+    var nk=key.length/4,nr=nk+6,w=new Uint8Array(16*(nr+1)),rc=1;w.set(key);
+    for(var i=nk;i<4*(nr+1);i++){var t=w.slice((i-1)*4,i*4);
+      if(i%nk===0){t=new Uint8Array([sb[t[1]]^rc,sb[t[2]],sb[t[3]],sb[t[0]]]);rc=x2[rc]}else if(nk>6&&i%nk===4){t=new Uint8Array([sb[t[0]],sb[t[1]],sb[t[2]],sb[t[3]]])}
+      for(var k=0;k<4;k++)w[i*4+k]=w[(i-nk)*4+k]^t[k]}
+    return{w:w,nr:nr};
+  }
+  function enc(X,s){var w=X.w,nr=X.nr,i,r,t=new Uint8Array(16);for(i=0;i<16;i++)s[i]^=w[i];
+    for(r=1;r<=nr;r++){for(i=0;i<16;i++)t[i]=sb[s[(i+4*(i%4))%16]];
+      if(r<nr)for(var c=0;c<4;c++){var a0=t[4*c],a1=t[4*c+1],a2=t[4*c+2],a3=t[4*c+3];s[4*c]=x2[a0]^x2[a1]^a1^a2^a3;s[4*c+1]=a0^x2[a1]^x2[a2]^a2^a3;s[4*c+2]=a0^a1^x2[a2]^x2[a3]^a3;s[4*c+3]=x2[a0]^a0^a1^a2^x2[a3]}
+      else s.set(t);
+      for(i=0;i<16;i++)s[i]^=w[16*r+i]}
+    return s}
+  function dec(X,s){var w=X.w,nr=X.nr,i,r,t=new Uint8Array(16);for(i=0;i<16;i++)s[i]^=w[16*nr+i];
+    for(r=nr-1;r>=0;r--){for(i=0;i<16;i++)t[(i+4*(i%4))%16]=isb[s[i]];
+      for(i=0;i<16;i++)t[i]^=w[16*r+i];
+      if(r>0)for(var c=0;c<4;c++){var a0=t[4*c],a1=t[4*c+1],a2=t[4*c+2],a3=t[4*c+3];s[4*c]=m14[a0]^m11[a1]^m13[a2]^m9[a3];s[4*c+1]=m9[a0]^m14[a1]^m11[a2]^m13[a3];s[4*c+2]=m13[a0]^m9[a1]^m14[a2]^m11[a3];s[4*c+3]=m11[a0]^m13[a1]^m9[a2]^m14[a3]}
+      else s.set(t)}
+    return s}
+  return{
+    expand:expand,enc:enc,dec:dec,
+    /* CBC decrypt; data = iv + cipher when iv is null; removes the padding when pad is true */
+    /* fast table version (about 20x quicker than block by block) */
+    cbcDec:function(key,data,iv,pad){
+      var T=tables(),X=expand(key),nr=X.nr,nw=4*(nr+1),ek=new Uint32Array(nw),dk=new Uint32Array(nw),i,j,r;
+      for(i=0;i<nw;i++)ek[i]=(X.w[4*i]<<24|X.w[4*i+1]<<16|X.w[4*i+2]<<8|X.w[4*i+3])>>>0;
+      for(r=0;r<=nr;r++)for(j=0;j<4;j++)dk[4*r+j]=ek[4*(nr-r)+j];
+      for(i=4;i<4*nr;i++){var v=dk[i];dk[i]=(T.d0[sb[v>>>24]]^T.d1[sb[v>>>16&255]]^T.d2[sb[v>>>8&255]]^T.d3[sb[v&255]])>>>0}
+      var off=0;if(!iv){iv=data.subarray(0,16);off=16}var n=Math.floor((data.length-off)/16)*16,out=new Uint8Array(n),d0=T.d0,d1=T.d1,d2=T.d2,d3=T.d3;
+      var rd=function(b,o){return(b[o]<<24|b[o+1]<<16|b[o+2]<<8|b[o+3])>>>0};
+      var p0=rd(iv,0),p1=rd(iv,4),p2=rd(iv,8),p3=rd(iv,12);
+      for(i=0;i<n;i+=16){var o=off+i,c0=rd(data,o),c1=rd(data,o+4),c2=rd(data,o+8),c3=rd(data,o+12);
+        var s0=c0^dk[0],s1=c1^dk[1],s2=c2^dk[2],s3=c3^dk[3],t0,t1,t2,t3,k=4;
+        for(r=1;r<nr;r++){
+          t0=d0[s0>>>24]^d1[s3>>>16&255]^d2[s2>>>8&255]^d3[s1&255]^dk[k];
+          t1=d0[s1>>>24]^d1[s0>>>16&255]^d2[s3>>>8&255]^d3[s2&255]^dk[k+1];
+          t2=d0[s2>>>24]^d1[s1>>>16&255]^d2[s0>>>8&255]^d3[s3&255]^dk[k+2];
+          t3=d0[s3>>>24]^d1[s2>>>16&255]^d2[s1>>>8&255]^d3[s0&255]^dk[k+3];
+          s0=t0;s1=t1;s2=t2;s3=t3;k+=4}
+        t0=(isb[s0>>>24]<<24|isb[s3>>>16&255]<<16|isb[s2>>>8&255]<<8|isb[s1&255])^dk[k]^p0;
+        t1=(isb[s1>>>24]<<24|isb[s0>>>16&255]<<16|isb[s3>>>8&255]<<8|isb[s2&255])^dk[k+1]^p1;
+        t2=(isb[s2>>>24]<<24|isb[s1>>>16&255]<<16|isb[s0>>>8&255]<<8|isb[s3&255])^dk[k+2]^p2;
+        t3=(isb[s3>>>24]<<24|isb[s2>>>16&255]<<16|isb[s1>>>8&255]<<8|isb[s0&255])^dk[k+3]^p3;
+        out[i]=t0>>>24;out[i+1]=t0>>>16&255;out[i+2]=t0>>>8&255;out[i+3]=t0&255;out[i+4]=t1>>>24;out[i+5]=t1>>>16&255;out[i+6]=t1>>>8&255;out[i+7]=t1&255;
+        out[i+8]=t2>>>24;out[i+9]=t2>>>16&255;out[i+10]=t2>>>8&255;out[i+11]=t2&255;out[i+12]=t3>>>24;out[i+13]=t3>>>16&255;out[i+14]=t3>>>8&255;out[i+15]=t3&255;
+        p0=c0;p1=c1;p2=c2;p3=c3}
+      if(pad&&n){var pv=out[n-1];if(pv>=1&&pv<=16)return out.subarray(0,n-pv)}return out},
+    cbcEnc:function(key,data,iv){var X=expand(key),n=data.length,out=new Uint8Array(n),prev=iv.slice(),blk=new Uint8Array(16);
+      for(var i=0;i<n;i+=16){for(var k=0;k<16;k++)blk[k]=data[i+k]^prev[k];enc(X,blk);out.set(blk,i);prev=blk.slice()}return out}
+  };
+})();
+PE.AES=AES;PE.md5=md5;PE.rc4=rc4;PE.padPw=padPw;
+async function sha(n,data){return new Uint8Array(await crypto.subtle.digest("SHA-"+n,data))}
+function cat8(){var a=Array.prototype.slice.call(arguments),t=0;a.forEach(function(x){t+=x.length});var o=new Uint8Array(t),p=0;a.forEach(function(x){o.set(x,p);p+=x.length});return o}
+function eqB(a,b,n){for(var i=0;i<n;i++)if(a[i]!==b[i])return false;return true}
+function padPw(pw){var b=new Uint8Array(32),s=String(pw||""),n=0;for(var i=0;i<s.length&&n<32;i++){var c=s.charCodeAt(i);b[n++]=c>255?63:c}for(var k=0;n<32;k++)b[n++]=PADPW[k];return b}
+/* Algorithm 2.B (AES-256, revision 6) */
+async function hash6(pw,salt,ud,r){
+  var K=await sha(256,cat8(pw,salt,ud));if(r<6)return K;
+  var i=0,E=null;
+  while(i<64||E[E.length-1]>i-32){
+    var one=cat8(pw,K,ud),K1=new Uint8Array(one.length*64);for(var j=0;j<64;j++)K1.set(one,j*one.length);
+    E=AES.cbcEnc(K.subarray(0,16),K1,K.subarray(16,32));
+    var m=0;for(var k=0;k<16;k++)m+=E[k];m%=3;
+    K=await sha(m===0?256:m===1?384:512,E);i++;
+  }
+  return K.subarray(0,32);
+}
+function bytesOf(o){if(!o)return new Uint8Array(0);try{if(typeof o.asBytes==="function")return o.asBytes()}catch(x){}return new Uint8Array(0)}
+async function fileKey(E,id0,pw){
+  var R=E.R,n=E.n;
+  if(R>=5){
+    var u=new TextEncoder().encode(String(pw||"")).slice(0,127),U=E.U,O=E.O;
+    if(eqB(await hash6(u,U.subarray(32,40),new Uint8Array(0),R),U,32))return AES.cbcDec(await hash6(u,U.subarray(40,48),new Uint8Array(0),R),E.UE,new Uint8Array(16),false);
+    if(eqB(await hash6(u,O.subarray(32,40),U.subarray(0,48),R),O,32))return AES.cbcDec(await hash6(u,O.subarray(40,48),U.subarray(0,48),R),E.OE,new Uint8Array(16),false);
+    return null;
+  }
+  var keyFrom=function(pad){var pb=new Uint8Array(4);new DataView(pb.buffer).setInt32(0,E.P,true);var h=md5(cat8(pad,E.O.subarray(0,32),pb,id0,R>=4&&E.em===false?new Uint8Array([255,255,255,255]):new Uint8Array(0)));if(R>=3)for(var i=0;i<50;i++)h=md5(h.subarray(0,n));return h.subarray(0,n)};
+  var userOk=function(key){if(R===2)return eqB(rc4(key,new Uint8Array(PADPW)),E.U,32);var x=rc4(key,md5(cat8(new Uint8Array(PADPW),id0)));for(var i=1;i<=19;i++){var k2=key.map(function(b){return b^i});x=rc4(k2,x)}return eqB(x,E.U,16)};
+  var k=keyFrom(padPw(pw));if(userOk(k))return k;
+  /* as the owner password: it unlocks the user password */
+  var h=md5(padPw(pw));if(R>=3)for(var i=0;i<50;i++)h=md5(h);var rk=h.subarray(0,n),up;
+  if(R===2)up=rc4(rk,E.O.subarray(0,32));else{up=E.O.subarray(0,32);for(var j=19;j>=0;j--){var k3=rk.map(function(b){return b^j});up=rc4(k3,up)}}
+  k=keyFrom(up);if(userOk(k))return k;
+  return null;
+}
+function readEnc(ctx,enc){
+  var g=function(k){try{return enc.lookup(PN(k))}catch(x){return null}},num=function(k,d){var v=nv(g(k));return v==null?d:v};
+  var E={V:num("V",0),R:num("R",2),P:num("P",0)|0,O:bytesOf(g("O")),U:bytesOf(g("U")),OE:bytesOf(g("OE")),UE:bytesOf(g("UE")),em:true,filter:nmv(g("Filter")),stm:"V2",str:"V2"};
+  var em=g("EncryptMetadata");if(em&&String(em)==="false")E.em=false;
+  E.n=E.V===1?5:Math.floor(num("Length",40)/8);if(E.V===2||E.V===3)E.n=Math.max(5,Math.min(16,E.n));
+  if(E.V>=4){var cf=g("CF"),cfm=function(name){if(!name||name==="Identity")return"None";try{var d=cf.lookup(PN(name));var m=nmv(d.lookup(PN("CFM")));return m||"None"}catch(x){return"None"}};
+    E.stm=cfm(nmv(g("StmF"))||"Identity");E.str=cfm(nmv(g("StrF"))||"Identity");if(E.V===4)E.n=E.stm==="V2"||E.str==="V2"?Math.max(5,Math.min(16,Math.floor(num("Length",128)/8))):16;if(E.V===5)E.n=32}
+  return E;
+}
+function objKey(E,key,ref,how){if(how==="AESV3")return key;var b=cat8(key,new Uint8Array([ref.objectNumber&255,ref.objectNumber>>8&255,ref.objectNumber>>16&255,ref.generationNumber&255,ref.generationNumber>>8&255]),how==="AESV2"?new Uint8Array([0x73,0x41,0x6c,0x54]):new Uint8Array(0));return md5(b).subarray(0,Math.min(key.length+5,16))}
+function decBytes(how,k,data){if(how==="None")return data;if(how==="V2")return rc4(k,data);if(data.length<32)return new Uint8Array(0);return AES.cbcDec(k,data,null,true)}
+
+/* returns {bytes} for an unlocked copy, {need:"password"} when the password is wrong or missing, or null when it can't be done */
+async function unlockPdf(bytes,pw){
+  var P=await lib("pdflib");
+  var d1=await P.PDFDocument.load(bytes,{ignoreEncryption:true,updateMetadata:false});
+  var tr=d1.context.trailerInfo,encRef=tr.Encrypt,enc=encRef?d1.context.lookup(encRef):null;
+  if(!enc||!enc.lookup)return null;
+  var E=readEnc(d1.context,enc);if(E.filter&&E.filter!=="Standard")return null;
+  var idA=tr.ID?d1.context.lookup(tr.ID):null,id0=new Uint8Array(0);try{if(idA&&idA.asArray)id0=bytesOf(d1.context.lookup(idA.asArray()[0]))}catch(x){}
+  var key=await fileKey(E,id0,pw||"");if(!key)return{need:"password"};
+  /* second pass: object streams are decrypted before they are read */
+  var cur=null,inStm=new Set(),PP=P.PDFParser.prototype,oh=PP.parseIndirectObjectHeader,OSP=P.PDFObjectStreamParser,of=OSP.forStream;
+  PP.parseIndirectObjectHeader=function(){var r=oh.apply(this,arguments);cur=r;return r};
+  OSP.forStream=function(st,w){
+    try{if(cur&&E.stm!=="None"){var k=objKey(E,key,cur,E.stm);st=P.PDFRawStream.of(st.dict,decBytes(E.stm,k,st.contents))}
+      var raw=P.decodePDFRawStream(st).decode(),first=nv(st.dict.lookup(PN("First")))||0,head=lat(raw,0,Math.min(first,raw.length)).trim().split(/\s+/);
+      for(var i=0;i+1<head.length;i+=2)inStm.add(+head[i]);
+    }catch(x){}
+    return of.call(this,st,w);
+  };
+  var d;try{d=await P.PDFDocument.load(bytes,{ignoreEncryption:true,updateMetadata:false})}finally{PP.parseIndirectObjectHeader=oh;OSP.forStream=of}
+  var ctx=d.context,encKey=encRef&&encRef.objectNumber;
+  var walk=function(o,k){
+    if(o instanceof P.PDFString||o instanceof P.PDFHexString){var b=decBytes(E.str,k,bytesOf(o)),h="";for(var i=0;i<b.length;i++)h+=(b[i]<16?"0":"")+b[i].toString(16);return P.PDFHexString.of(h)}
+    if(o instanceof P.PDFDict){o.entries().forEach(function(e){var nn=walk(e[1],k);nn!==e[1]&&o.set(e[0],nn)});return o}
+    if(o instanceof P.PDFArray){for(var i2=0;i2<o.size();i2++){var v=o.get(i2),n2=walk(v,k);n2!==v&&o.set(i2,n2)}return o}
+    return o};
+  ctx.enumerateIndirectObjects().forEach(function(e){
+    var ref=e[0],obj=e[1];if(ref.objectNumber===encKey||inStm.has(ref.objectNumber))return;
+    var ks=objKey(E,key,ref,E.str),kt=objKey(E,key,ref,E.stm);
+    if(obj instanceof P.PDFRawStream){
+      if(E.str!=="None")walk(obj.dict,ks);
+      var ty=nmv(obj.dict.lookup(PN("Type")));if(ty==="XRef")return;if(ty==="Metadata"&&!E.em)return;
+      if(E.stm!=="None")ctx.assign(ref,P.PDFRawStream.of(obj.dict,decBytes(E.stm,kt,obj.contents)));
+    }else if(E.str!=="None")ctx.assign(ref,walk(obj,ks));
+  });
+  ctx.trailerInfo.Encrypt=undefined;if(encRef)ctx.delete(encRef);
+  return{bytes:await d.save({useObjectStreams:false,addDefaultPage:false,updateFieldAppearances:false})};
+}
+PE.unlockPdf=unlockPdf;PE.hash6=hash6;
+
+/* ==========================================================================
+   Making a saved PDF smaller: big pictures are saved again at a normal reading sharpness
+   (150 dots per inch at the page's size) as JPEG, and loose page instructions are compressed.
+   Words, form boxes and drawings are not touched.
+   ========================================================================== */
+function unPng(data,cols,colors,bpc){
+  var bpp=Math.max(1,Math.round(colors*bpc/8)),rl=Math.ceil(cols*colors*bpc/8),rows=Math.floor(data.length/(rl+1)),out=new Uint8Array(rows*rl),prev=new Uint8Array(rl);
+  for(var r=0;r<rows;r++){var ft=data[r*(rl+1)],ln=data.subarray(r*(rl+1)+1,(r+1)*(rl+1)),cur=out.subarray(r*rl,(r+1)*rl);
+    for(var i=0;i<rl;i++){var a=i>=bpp?cur[i-bpp]:0,b=prev[i],c=i>=bpp?prev[i-bpp]:0,x=ln[i],v;
+      if(ft===1)v=x+a;else if(ft===2)v=x+b;else if(ft===3)v=x+((a+b)>>1);else if(ft===4){var p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);v=x+(pa<=pb&&pa<=pc?a:pb<=pc?b:c)}else v=x;
+      cur[i]=v&255}
+    prev=cur}
+  return out;
+}
+function csInfo(ctx,cs){
+  if(!cs)return null;var n=nmv(cs);if(n==="DeviceRGB"||n==="CalRGB")return 3;if(n==="DeviceGray"||n==="CalGray")return 1;
+  if(cs.asArray){var a=cs.asArray(),t=nmv(ctx.lookup(a[0]));if(t==="ICCBased"){var s=ctx.lookup(a[1]),N=s&&s.dict?nv(s.dict.lookup(PN("N"))):0;return N===3||N===1?N:null}if(t==="CalRGB")return 3;if(t==="CalGray")return 1}
+  return null;
+}
+async function toJpeg(src,sw,sh,nw,nh,q){
+  var cv=document.createElement("canvas");cv.width=nw;cv.height=nh;var cx=cv.getContext("2d");cx.fillStyle="#fff";cx.fillRect(0,0,nw,nh);cx.imageSmoothingQuality="high";cx.drawImage(src,0,0,sw,sh,0,0,nw,nh);
+  var b=await new Promise(function(r){cv.toBlob(r,"image/jpeg",q)});cv.width=cv.height=0;return new Uint8Array(await b.arrayBuffer());
+}
+async function shrinkImg(P,ctx,ref,obj,target){
+  var d=obj.dict,G=function(k){try{return d.lookup(PN(k))}catch(x){return null}},W=nv(G("Width"))||0,H=nv(G("Height"))||0,bpc=nv(G("BitsPerComponent"))||8;
+  if(!W||!H||W*H<40000)return 0;var im=G("ImageMask");if(im&&String(im)==="true")return 0;if(d.get(PN("Mask"))||d.get(PN("Decode")))return 0;
+  var comps=csInfo(ctx,G("ColorSpace"));if(!comps)return 0;
+  var f=G("Filter"),fl=f?(f.asArray?f.asArray().map(function(x){return nmv(ctx.lookup(x))}):[nmv(f)]):[];
+  var sc=Math.min(1,target/Math.max(W,H)),nw=Math.max(1,Math.round(W*sc)),nh=Math.max(1,Math.round(H*sc)),src=null,jb=null;
+  if(fl.length===1&&fl[0]==="DCTDecode"){
+    if(sc>0.85&&obj.contents.length<W*H*comps*0.12)return 0;
+    try{src=await createImageBitmap(new Blob([obj.contents],{type:"image/jpeg"}))}catch(x){return 0}
+    jb=await toJpeg(src,W,H,nw,nh,0.72);try{src.close()}catch(x){}
+  }else if(fl.length===1&&fl[0]==="FlateDecode"&&bpc===8){
+    var raw=P.decodePDFRawStream(obj).decode(),dp=G("DecodeParms");
+    if(dp&&dp.lookup){var pr=nv(dp.lookup(PN("Predictor")))||1;if(pr>=10)raw=unPng(raw,nv(dp.lookup(PN("Columns")))||W,nv(dp.lookup(PN("Colors")))||comps,nv(dp.lookup(PN("BitsPerComponent")))||8);else if(pr!==1)return 0}
+    if(raw.length<W*H*comps)return 0;
+    var cv=document.createElement("canvas");cv.width=W;cv.height=H;var cx=cv.getContext("2d"),id=cx.createImageData(W,H),px=id.data;
+    for(var i=0,j=0,n=W*H;i<n;i++,j+=comps){var o=i*4;if(comps===3){px[o]=raw[j];px[o+1]=raw[j+1];px[o+2]=raw[j+2]}else{px[o]=px[o+1]=px[o+2]=raw[j]}px[o+3]=255}
+    cx.putImageData(id,0,0);jb=await toJpeg(cv,W,H,nw,nh,0.75);cv.width=cv.height=0;
+  }else return 0;
+  if(!jb||jb.length>=obj.contents.length*0.9)return 0;
+  var nd={Type:"XObject",Subtype:"Image",Width:nw,Height:nh,ColorSpace:"DeviceRGB",BitsPerComponent:8,Filter:"DCTDecode"};
+  ["SMask","Interpolate","Intent","OC","Metadata"].forEach(function(k){var v=d.get(PN(k));if(v)nd[k]=v});
+  ctx.assign(ref,ctx.stream(jb,nd));return obj.contents.length-jb.length;
+}
+async function shrinkDoc(P,out){
+  var ctx=out.context,maxSide=0,saved=0,pics=0;
+  out.getPages().forEach(function(pg){var s=pg.getSize();maxSide=Math.max(maxSide,s.width,s.height)});
+  var target=Math.ceil((maxSide||792)*150/72);
+  var list=ctx.enumerateIndirectObjects(),masks={};
+  /* see-through layers of other pictures must stay exactly as they are */
+  list.forEach(function(e){var o=e[1],d=o&&o.dict;if(!d||!d.get)return;["SMask","Mask"].forEach(function(k){var m=d.get(PN(k));if(m instanceof P.PDFRef)masks[m.toString()]=1})});
+  for(var i=0;i<list.length;i++){var ref=list[i][0],obj=list[i][1];if(!(obj instanceof P.PDFRawStream))continue;
+    var st=nmv(obj.dict.lookup(PN("Subtype")));
+    if(st==="Image"&&masks[ref.toString()])continue;
+    if(st==="Image"){try{var s=await shrinkImg(P,ctx,ref,obj,target);if(s>0){saved+=s;pics++}}catch(x){}continue}
+    if(!obj.dict.get(PN("Filter"))&&obj.contents.length>256&&nmv(obj.dict.lookup(PN("Type")))!=="Metadata"){
+      var dict={};obj.dict.entries().forEach(function(e){var nm=nmv(e[0]);if(nm!=="Length"&&nm!=="DecodeParms")dict[nm]=e[1]});
+      var ns=ctx.flateStream(obj.contents,dict);if(ns.contents.length<obj.contents.length){saved+=obj.contents.length-ns.contents.length;ctx.assign(ref,ns)}}
+  }
+  return{saved:saved,pics:pics};
+}
+PE.shrinkDoc=shrinkDoc;
+function mb(n){return n>=1048576?(n/1048576).toFixed(1)+" MB":Math.max(1,Math.round(n/1024))+" KB"}
+
+/* ==========================================================================
+   Reading scanned papers (pages that are a picture of the words) with the free Tesseract reader.
+   The lines it reads work like the PDF's own lines: Edit text and Find use them. A changed line is
+   covered with the paper's colour and typed again. When saving, the words that were read are put in
+   as see-through text, so the saved file can be searched and copied.
+   The reader files sit in the "ocr" folder next to this file; the computer copy (opened from disk)
+   gets them from the Rental HQ website, or from jsDelivr if that fails.
+   ========================================================================== */
+var OCR={p:null,w:null,prog:null,stop:false};
+var OCRV={js:"tesseract.js@7.0.0",core:"tesseract.js-core@7.0.0",lang:"@tesseract.js-data/eng@1.0.0/4.0.0_best_int"};
+function ocrSources(){
+  var simd=false;try{simd=WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]))}catch(x){}
+  var core=simd?"tesseract-core-simd-lstm.wasm.js":"tesseract-core-lstm.wasm.js";
+  var mk=function(b){return{main:b+"tesseract.min.js",worker:b+"worker.min.js",core:b+core,lang:b.replace(/\/$/,"")}};
+  var list=[mk(/^https?:$/.test(location.protocol)?new URL("ocr/",location.href).href:"https://mendymargareten4-blip.github.io/rental-hq/ocr/")];
+  var J="https://cdn.jsdelivr.net/npm/";
+  list.push({main:J+OCRV.js+"/dist/tesseract.min.js",worker:J+OCRV.js+"/dist/worker.min.js",core:J+OCRV.core+"/"+core,lang:J+OCRV.lang});
+  return PE.ocrSrc?PE.ocrSrc(list):list;
+}
+function loadScript(u){return new Promise(function(res,rej){var s=document.createElement("script");s.src=u;s.onload=function(){res()};s.onerror=function(){s.remove();rej(new Error("couldn't load "+u))};document.head.appendChild(s)})}
+function inTime(pr,ms,what){return new Promise(function(res,rej){var t=setTimeout(function(){rej(new Error(what+" took too long"))},ms);pr.then(function(v){clearTimeout(t);res(v)},function(e){clearTimeout(t);rej(e)})})}
+function ocrEngine(){
+  if(OCR.p)return OCR.p;
+  OCR.p=(async function(){
+    var list=ocrSources(),err=null;
+    for(var i=0;i<list.length;i++){var c=list[i];
+      try{
+        if(!window.Tesseract)await inTime(loadScript(c.main),60000,"Loading the reader");
+        var w=await inTime(window.Tesseract.createWorker("eng",1,{workerPath:c.worker,corePath:c.core,langPath:c.lang,gzip:true,cacheMethod:"none",workerBlobURL:true,logger:function(m){OCR.prog&&OCR.prog(m)},errorHandler:function(){}}),180000,"Starting the reader");
+        OCR.w=w;OCR.from=i;return w;
+      }catch(x){err=x;PE.ocrErr=String(x&&x.message||x)}
+    }
+    throw err||new Error("The reader didn't load.");
+  })();
+  OCR.p.catch(function(){OCR.p=null});
+  return OCR.p;
+}
+PE.ocrEngine=ocrEngine;PE.ocrSources=ocrSources;
+
+/* the page drawn as a sharp picture, turned the way it shows on screen */
+async function ocrCanvas(p,extra){
+  var s=S.srcs[p.src],G=geo[p.src+":"+p.i],pg=await s.doc.getPage(p.i+1),rot=(G.R+p.r+(extra||0))%360,v1=pg.getViewport({scale:1,rotation:rot});
+  var sc=Math.max(1,Math.min(4.2,2600/Math.max(v1.width,v1.height))),vp=pg.getViewport({scale:sc,rotation:rot}),cv=document.createElement("canvas");
+  cv.width=Math.round(vp.width);cv.height=Math.round(vp.height);var cx=cv.getContext("2d",{willReadFrequently:true});cx.fillStyle="#fff";cx.fillRect(0,0,cv.width,cv.height);
+  await pg.render({canvasContext:cx,viewport:vp}).promise;
+  return{cv:cv,cx:cx,vp:vp,sc:sc,G:G};
+}
+/* paper colour and ink colour inside a line */
+function ocrColors(cx,bb){
+  var x=Math.max(0,Math.floor(bb.x0)),y=Math.max(0,Math.floor(bb.y0)),w=Math.max(1,Math.ceil(bb.x1-x)),h=Math.max(1,Math.ceil(bb.y1-y)),d;
+  try{d=cx.getImageData(x,y,w,h).data}catch(e){return{bg:"#ffffff",ink:"#000000"}}
+  var n=d.length/4,step=Math.max(1,Math.floor(n/5000)),px=[];for(var i=0;i<n;i+=step){var o=i*4;px.push([d[o],d[o+1],d[o+2],d[o]*0.299+d[o+1]*0.587+d[o+2]*0.114])}
+  if(!px.length)return{bg:"#ffffff",ink:"#000000"};px.sort(function(a,b){return a[3]-b[3]});
+  var avg=function(a){var r=[0,0,0];a.forEach(function(q){r[0]+=q[0];r[1]+=q[1];r[2]+=q[2]});return r.map(function(v){return v/a.length/255})};
+  var light=px.slice(Math.floor(px.length*0.6)),dark=px.slice(0,Math.max(1,Math.floor(px.length*0.06))),bg=avg(light),ink=avg(dark);
+  var lb=bg[0]*0.299+bg[1]*0.587+bg[2]*0.114,li=ink[0]*0.299+ink[1]*0.587+ink[2]*0.114;
+  if(lb-li<0.25)ink=[0,0,0];
+  return{bg:hex6(bg),ink:hex6(ink)};
+}
+/* Tesseract's lines turned into the same kind of lines the PDF's own words give */
+function ocrLines(res,R,p){
+  var G=R.G,vp=R.vp,k=p.src+":"+p.i,pcs=[],n=0;
+  var toB=function(X,Y){var q=vp.convertToPdfPoint(X,Y);return G.vp0.convertToViewportPoint(q[0],q[1])};
+  ((res&&res.data&&res.data.blocks)||[]).forEach(function(b){(b.paragraphs||[]).forEach(function(pa){(pa.lines||[]).forEach(function(ln){
+    var ws=(ln.words||[]).filter(function(w){return String(w.text||"").trim()&&w.confidence>=15});if(!ws.length)return;
+    var t=ws.map(function(w){return String(w.text).trim()}).join(" ").replace(/\s+/g," ");
+    var alnum=t.replace(/[^A-Za-z0-9]/g,"").length;if(!alnum||(ln.confidence<40&&alnum<3))return;
+    var bb=ln.bbox,bl=ln.baseline||{},hasB=bl.has_baseline!==false&&bl.x1>bl.x0,sl=hasB?(bl.y1-bl.y0)/(bl.x1-bl.x0):0;
+    var base=function(x){return hasB?bl.y0+sl*(x-bl.x0):bb.y1-(bb.y1-bb.y0)*0.22};
+    var x0=bb.x0,x1=bb.x1,S0=toB(x0,base(x0)),E0=toB(x1,base(x1)),dx=E0[0]-S0[0],dy=E0[1]-S0[1],L=Math.hypot(dx,dy)||1,ux=dx/L,uy=dy/L,mid=(x0+x1)/2;
+    var up=Math.max(1,base(mid)-bb.y0)/R.sc,dn=Math.max(0,bb.y1-base(mid))/R.sc,fs=Math.max(4,Math.round(up/0.72*2)/2);
+    var a=Math.atan2(dy,dx)*180/Math.PI;a=((a%360)+360)%360;[0,90,180,270,360].forEach(function(q){if(Math.abs(a-q)<0.35)a=q%360});
+    var words=ws.map(function(w){var P0=toB(w.bbox.x0,base(w.bbox.x0)),P1=toB(w.bbox.x1,base(w.bbox.x1));return{s:String(w.text).trim(),al:(P0[0]-S0[0])*ux+(P0[1]-S0[1])*uy,w:Math.max(0.5,Math.hypot(P1[0]-P0[0],P1[1]-P0[1]))}});
+    var col=ocrColors(R.cx,bb);
+    pcs.push({str:cleanText(t).s,ids:[],pk:"ocr:"+k+":"+(n++),sz:fs,col:col.ink,bg:col.bg,fam:"sans",b:false,it:false,L:L,ascR:up/fs+0.1,dscR:Math.max(dn/fs,0.2)+0.1,bx:S0[0],by:S0[1],a:a,ocr:true,words:words,conf:Math.round(ln.confidence)});
+  })})});
+  return pcs;
+}
+/* a page still to be read: a picture page, or a PDF page with pictures and no words of its own */
+function ocrQuality(pcs){var ch=0,cs=0;pcs.forEach(function(pc){var n=pc.str.replace(/[^A-Za-z0-9]/g,"").length;ch+=n;cs+=n*pc.conf});return{chars:ch,conf:ch?Math.round(cs/ch):0}}
+async function isScan(p){
+  var s=S.srcs[p.src],G=geo[p.src+":"+p.i];if(!s||!G)return false;
+  if(G.ocr&&!(G.ocr.rot!==p.r&&(G.ocr.n<3||G.ocr.conf<60)))return false;
+  if(s.kind==="pic")return true;
+  var pcs=await loadWords(p);if(G.wpErr)return false;
+  return!pcs.some(function(pc){return!pc.ocr&&pc.str.replace(/\s/g,"").length>0})&&(G.nimg||0)>0;
+}
+PE.isScan=isScan;
+async function ocrPages(list){
+  OCR.stop=false;var done=0,lines=0,turned=[],bx=$("busy"),bt=$("busyT"),st=document.createElement("button");
+  st.type="button";st.className="btn";st.textContent="Stop";st.onclick=function(){OCR.stop=true;st.textContent="Stopping after this page..."};
+  busy(true,OCR.w?"Reading...":"Getting the scan reader ready (the first time it downloads about 7 MB)...");bx.style.flexDirection="column";bx.style.gap="10px";bx.appendChild(st);
+  try{
+    var w;try{w=await ocrEngine()}catch(x){toast("The scan reader couldn't be loaded"+(/^https?:$/.test(location.protocol)?"":", and the computer copy needs the internet for it")+". Check the connection and try again.",9000);return null}
+    for(var i=0;i<list.length&&!OCR.stop;i++){
+      var p=list[i],k=p.src+":"+p.i,G=geo[k],lab2=null,lab="Reading page "+(S.pages.indexOf(p)+1)+(list.length>1?" ("+(i+1)+" of "+list.length+")":"");
+      bt.textContent=lab+"...";OCR.prog=function(m){if(m&&m.status==="recognizing text")bt.textContent=(lab2||lab)+"... "+Math.round((m.progress||0)*100)+"%"};
+      /* a page scanned sideways or upside down reads badly, so it is tried turned too and the best reading is kept */
+      var best=null,tries=[0,90,270,180];
+      for(var tr=0;tr<tries.length&&!(tr>0&&OCR.stop);tr++){
+        if(tr>0){if(!best||best.q.conf>=65||best.q.chars<8)break;lab2=lab+" (trying it turned)";bt.textContent=lab2+"..."}
+        var R=await ocrCanvas(p,tries[tr]),res=await w.recognize(R.cv,{},{blocks:true,text:false}),pcs=ocrLines(res,R,p);R.cv.width=R.cv.height=0;
+        var q=ocrQuality(pcs);if(!best||q.conf*Math.sqrt(q.chars)>best.q.conf*Math.sqrt(best.q.chars))best={pcs:pcs,q:q,turn:tries[tr]};
+      }
+      pcs=best.pcs;if(best.turn)turned.push(S.pages.indexOf(p)+1);
+      await loadWords(p);G.wp=(G.wp||[]).filter(function(x){return!x.ocr}).concat(pcs);G.ocr={n:pcs.length,rot:p.r,conf:best.q.conf,turn:best.turn};done++;lines+=pcs.length;
+      redrawPage(p);
+    }
+  }finally{OCR.prog=null;st.remove();bx.style.flexDirection="";bx.style.gap="";busy(false)}
+  return{pages:done,lines:lines,stopped:OCR.stop,turned:turned};
+}
+PE.ocrPages=ocrPages;
+async function scanList(){var out=[];for(var i=0;i<S.pages.length;i++)if(await isScan(S.pages[i]))out.push(S.pages[i]);return out}
+/* tapping a scanned page with Edit text */
+async function offerRead(p){
+  var scans=await scanList(),one=scans.length<=1;
+  var r=await ask("<h2>This page is a scanned paper</h2><p>Its words are part of a picture. Rental HQ can read them, so you can change them and search them. It takes a few seconds a page"+(OCR.w?"":", and the first time it gets the reader (about 7 MB)")+".</p>",
+    [{k:"",label:"Cancel"}].concat(one?[]:[{k:"all",label:"Read all "+scans.length+" scanned pages"}]).concat([{k:"one",label:"Read this page",pri:true}]));
+  if(!r)return;
+  var res=await ocrPages(r==="all"?scans:[p]);if(!res)return;
+  if(!res.lines)toast("No words could be read"+(res.pages===1?" on this page":"")+". If the words are sideways, turn the page in Pages, then try again.",9000);
+  else toast("Read "+res.lines+" line"+(res.lines===1?"":"s")+(res.pages>1?" on "+res.pages+" pages":"")+". Tap a line to change it. When you save, these words can be searched and copied too."+(res.turned.length?" Page"+(res.turned.length>1?"s ":" ")+res.turned.join(", ")+(res.turned.length>1?" were":" was")+" sideways or upside down, so "+(res.turned.length>1?"they were":"it was")+" read turned. You can turn "+(res.turned.length>1?"them":"it")+" in Pages.":"")+(res.stopped?" (Stopped early.)":""),11000);
+}
+/* the read words go into the saved file as see-through text, except where a line was changed or blacked/whited out */
+function ocrCovers(os){return os.filter(function(o){return o.t==="black"||o.t==="white"}).map(function(o){var c=[[-1,-1],[1,-1],[1,1],[-1,1]].map(function(s){var v=rot(o.a,s[0]*o.w/2,s[1]*o.h/2);return[o.cx+v[0],o.cy+v[1]]});return c})}
+function inPoly(poly,x,y){var ins=false;for(var i=0,j=poly.length-1;i<poly.length;j=i++){var a=poly[i],b=poly[j];if((a[1]>y)!==(b[1]>y)&&x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])ins=!ins}return ins}
+async function ocrLayer(P,out,pg,p,g,os,cache){
+  if(!g.ocr||!g.wp)return 0;var pcs=g.wp.filter(function(x){return x.ocr});if(!pcs.length)return 0;
+  var changed={};os.forEach(function(o){if(o.t==="words"&&o.ocr)changed[o.pk]=1});
+  var covers=ocrCovers(os),font=cache.ocrFont||(cache.ocrFont=await out.embedFont(P.StandardFonts.Helvetica)),key=pg.node.newFontDictionary(font.name,font.ref),n=0;
+  var ops=[P.pushGraphicsState(),P.beginText(),P.setTextRenderingMode(P.TextRenderingMode.Invisible)];
+  pcs.forEach(function(pc){
+    if(changed[pc.pk])return;var r=pc.a*Math.PI/180,ux=Math.cos(r),uy=Math.sin(r),vx=-uy,vy=ux,T=pc.ascR*pc.sz,B=pc.dscR*pc.sz;
+    pc.words.forEach(function(w){
+      var t=cleanText(w.s).s.replace(/\s+/g,"");if(!t)return;
+      var pts=[[0,-T],[w.w,-T],[w.w,B],[0,B],[w.w/2,(B-T)/2]].map(function(q){return[pc.bx+ux*(w.al+q[0])+vx*q[1],pc.by+uy*(w.al+q[0])+vy*q[1]]});
+      if(covers.some(function(poly){return pts.some(function(q){return inPoly(poly,q[0],q[1])})}))return;
+      var mw=0;try{mw=font.widthOfTextAtSize(t,pc.sz)}catch(x){return}if(!mw)return;
+      var X=pc.bx+ux*w.al,Y=pc.by+uy*w.al,q0=g.vp0.convertToPdfPoint(X,Y),q1=g.vp0.convertToPdfPoint(X+ux*10,Y+uy*10),th=Math.atan2(q1[1]-q0[1],q1[0]-q0[0]),c=Math.cos(th),s=Math.sin(th),hs=Math.max(0.3,Math.min(3,w.w/mw));
+      ops.push(P.setFontAndSize(key,pc.sz),P.setTextMatrix(hs*c,hs*s,-s,c,q0[0],q0[1]),P.showText(font.encodeText(t)));n++;
+    });
+  });
+  ops.push(P.endText(),P.popGraphicsState());if(n)pg.pushOperators.apply(pg,ops);
+  return n;
+}
+/* a changed line on a scanned page: the old words covered with the paper's colour, the new words typed on top */
+var STDF={sans:["Helvetica","HelveticaBold","HelveticaOblique","HelveticaBoldOblique"],serif:["TimesRoman","TimesRomanBold","TimesRomanItalic","TimesRomanBoldItalic"],mono:["Courier","CourierBold","CourierOblique","CourierBoldOblique"]};
+async function drawOcrWords(P,out,pg,o,g,cache){
+  var deg=P.degrees(((g.R-o.a)%360+360)%360),U=function(lx,ly){var v=rot(o.a,lx-o.w/2,ly-o.h/2);return g.vp0.convertToPdfPoint(o.cx+v[0],o.cy+v[1])};
+  var mTop=o.T-o.ascR*o.fs0,mH=(o.ascR+o.dscR)*o.fs0,mW=Math.min(o.L+0.8,o.w),q=U(0,mTop+mH);
+  pg.drawRectangle({x:q[0],y:q[1],width:mW,height:mH,rotate:deg,borderWidth:0,color:rgbOf(P,o.mask||"#ffffff")});
+  var txt=cleanText(o.s||"").s.replace(/\n/g," ");if(!txt.trim())return;
+  var nm=STDF[o.fam||"sans"][(o.b?1:0)+(o.it?2:0)],f=cache["sf:"+nm]||(cache["sf:"+nm]=await out.embedFont(P.StandardFonts[nm])),q2=U(0,o.T);
+  pg.drawText(txt,{x:q2[0],y:q2[1],size:o.fs,font:f,color:rgbOf(P,o.col),rotate:deg});
+}
+
 /* ---------- undo / redo ---------- */
 function snap(){return JSON.stringify({pages:S.pages,objs:S.objs,vals:S.vals})}
-function commit(){var s=snap();if(S.undo.length&&S.undo[S.undo.length-1]===s){updBtns();return}S.undo.push(s);if(S.undo.length>300)S.undo.splice(0,1);S.redo=[];updBtns()}
+function commit(){var s=snap();if(S.undo.length&&S.undo[S.undo.length-1]===s){updBtns();return}S.undo.push(s);if(S.undo.length>300)S.undo.splice(0,1);S.redo=[];updBtns();pvRefresh()}
 function restore(s){var v=JSON.parse(s);S.pages=v.pages;S.objs=v.objs;S.vals=v.vals;S.sel=null;S.edit=null;var keep=new Set();S.pick.forEach(function(id){S.pages.some(function(p){return p.id===id})&&keep.add(id)});S.pick=keep;layout()}
 function undo(){if(S.edit)finishEdit();if(S.undo.length<2)return;S.redo.push(S.undo.pop());restore(S.undo[S.undo.length-1])}
 function redo(){if(S.edit)finishEdit();if(!S.redo.length)return;var s=S.redo.pop();S.undo.push(s);restore(s)}
@@ -673,6 +1731,8 @@ async function drawObj(P,out,pg,o,g,font,cache){
   var U=function(lx,ly){var v=rot(o.a,lx-o.w/2,ly-o.h/2);return g.vp0.convertToPdfPoint(o.cx+v[0],o.cy+v[1])};
   if(o.t==="text"){var c=rgbOf(P,o.col);String(o.s||"").split("\n").forEach(function(l,i){if(!l.trim())return;var q=U(0,BL*o.fs+i*LH*o.fs);pg.drawText(l,{x:q[0],y:q[1],size:o.fs,font:font,color:c,rotate:deg})});return}
   if(o.t==="img"){var im=S.imgs[o.img];if(!im)return;var e=cache[o.img];if(!e){e=im.type==="png"?await out.embedPng(im.bytes):await out.embedJpg(im.bytes);cache[o.img]=e}var q2=U(0,o.h);pg.drawImage(e,{x:q2[0],y:q2[1],width:o.w,height:o.h,rotate:deg});return}
+  if(o.t==="words"){if(o.ocr)await drawOcrWords(P,out,pg,o,g,cache);return}
+  if(o.t==="black"){var q4=U(0,o.h);pg.drawRectangle({x:q4[0],y:q4[1],width:o.w,height:o.h,rotate:deg,borderWidth:0,color:P.rgb(0,0,0)});return}
   if(o.t==="white"||o.t==="hi"){var q3=U(0,o.h),opt={x:q3[0],y:q3[1],width:o.w,height:o.h,rotate:deg,borderWidth:0,color:o.t==="white"?P.rgb(1,1,1):P.rgb(1,0.9,0)};if(o.t==="hi"){opt.opacity=0.42;try{opt.blendMode=P.BlendMode.Multiply}catch(x){}}pg.drawRectangle(opt);return}
   if(o.t==="check"||o.t==="x"){var th=0.12*Math.min(o.w,o.h),col=rgbOf(P,o.col||"#000000"),cap=P.LineCapStyle?P.LineCapStyle.Round:undefined,seg=function(a,b){var s=U(a[0]*o.w,a[1]*o.h),t=U(b[0]*o.w,b[1]*o.h);pg.drawLine({start:{x:s[0],y:s[1]},end:{x:t[0],y:t[1]},thickness:th,color:col,lineCap:cap})};
     if(o.t==="check"){seg([.15,.55],[.4,.8]);seg([.4,.8],[.85,.2])}else{seg([.18,.18],[.82,.82]);seg([.82,.18],[.18,.82])}return}
@@ -723,9 +1783,14 @@ async function buildPdf(opt){
   opt=opt||{};var P=await lib("pdflib"),out=await P.PDFDocument.create(),list=opt.pages||S.pages,warn=[],need={},order=[];
   if(!list.length)throw new Error("There are no pages to save.");
   list.forEach(function(p){if(!need[p.src]){need[p.src]=[];order.push(p.src)}need[p.src].indexOf(p.i)<0&&need[p.src].push(p.i)});
-  var copied={},formDocs=[];
+  var copied={},formDocs=[],info={lost:0,std:0,words:0,gone:0,annots:0,paths:0,removed:0,flat:[]};
   for(var a=0;a<order.length;a++){
     var sid=order[a],s=S.srcs[sid],d=await P.PDFDocument.load(s.bytes,{updateMetadata:false});
+    for(var b=0;b<need[sid].length;b++){
+      var pi=need[sid][b],pp=null;list.forEach(function(x){if(x.src===sid&&x.i===pi)pp=x});
+      var eo=pp?S.objs.filter(function(o){return o.pg===pp.id&&((o.t==="words"&&!o.ocr)||o.t==="black")}):[];
+      if(eo.length){$("busyT").textContent="Changing the words on page "+(list.indexOf(pp)+1)+"...";await pageEdits(P,d,pi,s,pp,geo[sid+":"+pi],eo,info);$("busyT").textContent="Saving..."}
+    }
     if(s.kind==="pdf"&&await fillForm(P,d,sid,!!opt.lock,warn,s.name))formDocs.push(d);
     stripRefs(P,d);
     var pgs=await out.copyPages(d,need[sid]);copied[sid]={};need[sid].forEach(function(i,k){copied[sid][i]=pgs[k]});
@@ -736,16 +1801,22 @@ async function buildPdf(opt){
     pg.setRotation(P.degrees((g.R+p.r)%360));
     var os=S.objs.filter(function(o){return o.pg===p.id});
     for(var j=0;j<os.length;j++)await drawObj(P,out,pg,os[j],g,font,cache);
+    info.ocr=(info.ocr||0)+await ocrLayer(P,out,pg,p,g,os,cache);
   }
   if(formDocs.length)await rebuildForm(P,out,formDocs,warn);
+  if(info.lost)warn.push(info.lost===1?"One changed line couldn't be found in the file, so it was left as it was.":info.lost+" changed lines couldn't be found in the file, so they were left as they were.");
+  if(info.std)warn.push("The PDF's own font didn't have every letter for "+(info.std===1?"one changed line":info.std+" changed lines")+", so a standard font was used there.");
+  if(info.flat.length){var fl=info.flat.map(function(p){return list.indexOf(p)+1}).filter(function(n){return n>0});warn.push("A black-out box was over a picture on page"+(fl.length>1?"s ":" ")+fl.join(", ")+", so "+(fl.length>1?"those pages were":"that page was")+" saved as a picture to black it out for good.")}
+  if(opt.shrink){$("busyT").textContent="Making the file smaller...";info.shrink=await shrinkDoc(P,out);$("busyT").textContent="Saving..."}
+  PE.lastInfo=info;var orig=0;order.forEach(function(sid){orig+=S.srcs[sid].bytes.length});
   try{out.setTitle(opt.name||S.name||"Edited PDF");out.setProducer("Rental HQ");out.setCreator("Rental HQ PDF editor")}catch(x){}
   var bytes;try{bytes=await out.save()}catch(x){bytes=await out.save({updateFieldAppearances:false})}
-  return{bytes:bytes,warn:warn};
+  return{bytes:bytes,warn:warn,orig:orig};
 }
 PE.build=buildPdf;
 
 /* ---------- saving ---------- */
-var TO=location.origin&&location.origin!=="null"?location.origin:"*",waitSave=null;
+var TO=/^https?:$/.test(location.protocol)?location.origin:"*",waitSave=null;
 function post(m,tr){try{window.parent.postMessage(m,TO,tr||[])}catch(x){window.parent.postMessage(m,"*",tr||[])}}
 function cleanName(n){return String(n||"").replace(/[\\\/:*?"<>|\u0000-\u001f]+/g," ").replace(/\s+/g," ").trim().replace(/\.pdf$/i,"").slice(0,120)}
 function ranges(list){var idx=list.map(function(p){return S.pages.indexOf(p)+1}).sort(function(a,b){return a-b}),out=[],i=0;while(i<idx.length){var j=i;while(j+1<idx.length&&idx[j+1]===idx[j]+1)j++;out.push(i===j?String(idx[i]):idx[i]+"-"+idx[j]);i=j+1}return out.join(", ")}
@@ -758,14 +1829,14 @@ async function saveFlow(extract){
   var list=extract?S.pages.filter(function(p){return S.pick.has(p.id)}):S.pages;
   if(extract&&!list.length){toast("Tap the pages you want first.");return}
   var hasF=list.some(function(p){return S.srcs[p.src].kind==="pdf"&&geo[p.src+":"+p.i].flds.length}),base=cleanName($("docName").value)||S.name||"Edited PDF",nm0=extract?base+" (page"+(list.length>1?"s ":" ")+ranges(list)+")":base;
-  var r=await ask("<h2>"+(extract?"Save "+(list.length===1?"this page":"these "+list.length+" pages")+" as a new PDF":"Save a copy")+"</h2><p>"+(extract?"The pages you picked are saved as their own PDF. What you're editing stays open.":"Your original file stays as it was. This is saved as a new copy.")+'</p><label class="small" for="svName">Name</label><input class="typ" id="svName" maxlength="120" value="'+esc(nm0)+'">'+(hasF?'<label class="row small" style="gap:8px"><input type="checkbox" id="svLock"> Lock the form answers in (they can\'t be changed after)</label>':""),
-    [{k:"",label:"Cancel"},{k:"ok",label:"Save",pri:true,get:function(c){var l=c.querySelector("#svLock");return JSON.stringify({n:c.querySelector("#svName").value,l:!!(l&&l.checked)})}}],
+  var r=await ask("<h2>"+(extract?"Save "+(list.length===1?"this page":"these "+list.length+" pages")+" as a new PDF":"Save a copy")+"</h2><p>"+(extract?"The pages you picked are saved as their own PDF. What you're editing stays open.":"Your original file stays as it was. This is saved as a new copy.")+'</p><label class="small" for="svName">Name</label><input class="typ" id="svName" maxlength="120" value="'+esc(nm0)+'">'+(hasF?'<label class="row small" style="gap:8px"><input type="checkbox" id="svLock"> Lock the form answers in (they can\'t be changed after)</label>':"")+'<label class="row small" style="gap:8px"><input type="checkbox" id="svSmall"'+(S.small?" checked":"")+'> Make the file smaller (big pictures come out a little less sharp)</label>',
+    [{k:"",label:"Cancel"},{k:"ok",label:"Save",pri:true,get:function(c){var l=c.querySelector("#svLock");return JSON.stringify({n:c.querySelector("#svName").value,l:!!(l&&l.checked),s:c.querySelector("#svSmall").checked})}}],
     function(c){var i=c.querySelector("#svName");i.onkeydown=function(e){e.key==="Enter"&&c.querySelector('[data-k="ok"]').click()}});
-  if(!r)return;r=JSON.parse(r);var name=cleanName(r.n)||nm0;
+  if(!r)return;r=JSON.parse(r);var name=cleanName(r.n)||nm0;S.small=!!r.s;
   busy(true,"Saving...");var res;
-  try{res=await buildPdf({pages:list,lock:r.l,name:name})}catch(x){busy(false);toast("Couldn't make the PDF: "+(x&&x.message||x),9000);return}
+  try{res=await buildPdf({pages:list,lock:r.l,name:name,shrink:r.s})}catch(x){busy(false);toast("Couldn't make the PDF: "+(x&&x.message||x),9000);return}
   var ok;try{ok=await deliver(res.bytes,name,list.length,extract)}finally{busy(false)}
-  if(ok&&ok.ok){if(!extract){S.clean=snap();S.name=name;$("docName").value=name}toast((extract?"Saved the pages as ":"Saved ")+'"'+name+'".'+(res.warn.length?" "+res.warn.join(" "):""),res.warn.length?12000:5000);PE.lastSave={name:name,warn:res.warn,bytes:res.bytes}}
+  if(ok&&ok.ok){if(!extract){S.clean=snap();S.name=name;$("docName").value=name}var sz=r.s?(extract?" The file is "+mb(res.bytes.length)+".":res.bytes.length<res.orig*0.97?" The file is now "+mb(res.bytes.length)+" (it was "+mb(res.orig)+").":" It was already about as small as it can be ("+mb(res.bytes.length)+")."):"";toast((extract?"Saved the pages as ":"Saved ")+'"'+name+'".'+sz+(res.warn.length?" "+res.warn.join(" "):""),res.warn.length||sz?12000:5000);PE.lastSave={name:name,warn:res.warn,bytes:res.bytes}}
   else toast("Couldn't save: "+(ok&&ok.msg||"unknown problem"),9000);
 }
 PE.saveFlow=saveFlow;
