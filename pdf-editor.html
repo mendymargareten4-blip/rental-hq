@@ -430,14 +430,19 @@ function layout(){
   Z=zf();PE.Z=Z;
   $("empty").hidden=S.pages.length>0;
   var keep=scrollEl.scrollHeight?scrollEl.scrollTop/scrollEl.scrollHeight:0;
-  pagesEl.innerHTML="";io&&io.disconnect();
+  /* pages already showing are kept, so after zoom, undo or a page change their picture stays (stretched) until the new sharp one is ready - no white flash */
+  var old={};pagesEl.querySelectorAll(".pg").forEach(function(el){old[el.getAttribute("data-id")]=el});
+  io&&io.disconnect();
   io=new IntersectionObserver(onIO,{root:scrollEl,rootMargin:"900px 0px"});
   S.pages.forEach(function(p,n){
-    var d=dims(p),el=document.createElement("div");el.className="pg";el.setAttribute("data-id",p.id);
+    var d=dims(p),el=old[p.id],lab="Page "+(n+1)+" of "+S.pages.length;
+    if(el){delete old[p.id];if(el._rk!==p.src+":"+p.i+":"+p.r)pgClear(el);var lb=el.querySelector(".lab");if(lb&&lb.textContent!==lab)lb.textContent=lab}
+    else{el=document.createElement("div");el.className="pg";el.setAttribute("data-id",p.id);el.innerHTML='<div class="lab">'+lab+'</div><canvas class="r"></canvas><div class="ov"></div>'}
     el.style.width=d.w*Z+"px";el.style.height=d.h*Z+"px";
-    el.innerHTML='<div class="lab">Page '+(n+1)+" of "+S.pages.length+'</div><canvas class="r"></canvas><div class="ov"></div>';
-    pagesEl.appendChild(el);io.observe(el);drawOv(p,el);
+    if(pagesEl.children[n]!==el)pagesEl.insertBefore(el,pagesEl.children[n]||null);
+    io.observe(el);drawOv(p,el);
   });
+  for(var k in old){pgClear(old[k]);old[k].remove()}
   scrollEl.scrollTop=keep*scrollEl.scrollHeight;
   renderNear();
   updBtns();if(!$("panel").hidden)thumbs();showOtb();
@@ -445,27 +450,140 @@ function layout(){
 PE.layout=layout;
 /* draw the pages that are on screen or close to it (also runs on scroll, in case the browser skips the observer) */
 var rnT=0;
-function renderNear(){var r=scrollEl.getBoundingClientRect(),m=900;pagesEl.querySelectorAll(".pg").forEach(function(el){var b=el.getBoundingClientRect();if(b.bottom>r.top-m&&b.top<r.bottom+m)renderPage(el);else if(S.pages.length>12&&el._key&&(b.bottom<r.top-3*m||b.top>r.bottom+3*m)){var c=el.querySelector("canvas.r");c.width=c.height=0;el._key=null;el._done=null}})}
+function renderNear(){var r=scrollEl.getBoundingClientRect(),m=900;pagesEl.querySelectorAll(".pg").forEach(function(el){var b=el.getBoundingClientRect();if(b.bottom>r.top-m&&b.top<r.bottom+m)renderPage(el);else if(S.pages.length>12&&el._key&&(b.bottom<r.top-3*m||b.top>r.bottom+3*m))pgClear(el)})}
+/* forget a page picture (and stop drawing it) */
+function pgClear(el){if(el._task){try{el._task.cancel()}catch(x){}}el._task=null;el._tok=null;var c=el.querySelector("canvas.r");if(c)c.width=c.height=0;el._key=el._done=el._rk=el._sigShown=null}
 scrollEl.addEventListener("scroll",function(){clearTimeout(rnT);rnT=setTimeout(renderNear,120)},{passive:true});
 PE.renderNear=renderNear;
 function onIO(es){es.forEach(function(e){if(e.isIntersecting)renderPage(e.target)})}
 async function renderPage(el){
   var p=pageById(el.getAttribute("data-id"));if(!p)return;var sig=curSig(p,el),key=p.src+":"+p.i+":"+p.r+":"+Z+":"+sig;if(el._key===key)return;el._key=key;var tok={};el._tok=tok;
+  /* a picture still being drawn for an old zoom is dropped, so the new one isn't kept waiting behind it */
+  if(el._task){try{el._task.cancel()}catch(x){}el._task=null}
   try{
     var s=S.srcs[p.src],g=geo[p.src+":"+p.i],pg=null;
     if(sig){try{var pd=await pvGet(p,sig);if(el._tok!==tok)return;pg=await pd.getPage(1)}catch(x){pg=null;PE.pvErr=String(x&&x.stack||x)}}
     var isPv=!!pg;if(!pg)pg=await s.doc.getPage(p.i+1);
-    var dpr=Math.min(window.devicePixelRatio||1,2.5),vp=pg.getViewport({scale:Z*dpr,rotation:(g.R+p.r)%360});
-    var off=document.createElement("canvas");off.width=Math.max(1,Math.floor(vp.width));off.height=Math.max(1,Math.floor(vp.height));var cx=off.getContext("2d");cx.fillStyle="#fff";cx.fillRect(0,0,off.width,off.height);
-    var ro={canvasContext:cx,viewport:vp};if(s.kind==="pdf"&&g.flds.length&&window.pdfjsLib&&pdfjsLib.AnnotationMode)ro.annotationMode=pdfjsLib.AnnotationMode.ENABLE_FORMS;
-    var task=pg.render(ro);el._task=task;await task.promise;
     if(el._tok!==tok)return;
-    var cv=el.querySelector("canvas.r");cv.width=off.width;cv.height=off.height;cv.getContext("2d",{willReadFrequently:true}).drawImage(off,0,0);off.width=off.height=0;el._done=key;var shown=isPv?sig:"";
+    var dpr=Math.min(window.devicePixelRatio||1,2.5),vp=pg.getViewport({scale:Z*dpr,rotation:(g.R+p.r)%360});
+    var off=document.createElement("canvas");off.width=Math.max(1,Math.floor(vp.width));off.height=Math.max(1,Math.floor(vp.height));var cx=off.getContext("2d",{willReadFrequently:true});cx.fillStyle="#fff";cx.fillRect(0,0,off.width,off.height);
+    var ro={canvasContext:cx,viewport:vp};if(s.kind==="pdf"&&g.flds.length&&window.pdfjsLib&&pdfjsLib.AnnotationMode)ro.annotationMode=pdfjsLib.AnnotationMode.ENABLE_FORMS;
+    if(isPv){var task=pg.render(ro);el._task=task;await task.promise}
+    else await drawPg(s,p.i,pg,cx,vp,ro,function(t){if(el._tok===tok)el._task=t});
+    if(el._tok!==tok){off.width=off.height=0;return}
+    el._task=null;
+    /* the finished picture simply takes the old one's place (no copying, which held up the screen) */
+    var cv=el.querySelector("canvas.r");off.className="r";if(cv){cv.replaceWith(off);cv.width=cv.height=0}else el.insertBefore(off,el.querySelector(".ov"));el._done=key;el._rk=p.src+":"+p.i+":"+p.r;var shown=isPv?sig:"";
     if(el._sigShown!==shown){el._sigShown=shown;var eo=S.edit&&objById(S.edit);if(!(eo&&eo.pg===p.id))drawOv(p,el)}
     afterRender(p,el);
   }catch(x){if(el._tok===tok)el._key=null}
 }
 PE.renderPage=renderPage;
+
+/* ---------- scanned pages drawn fast ----------
+   A scanned page is normally one JPEG picture covering the page. The PDF viewer reads such a picture slowly
+   (about half a second a page, one page at a time); the browser's own picture reader does it several times
+   faster, in the background, several pages at once. So when a page holds nothing but one such picture
+   (invisible scanned-text layers are fine), it is drawn that way. Anything else on the page -> the usual way. */
+async function drawPg(s,i,pg,cx,vp,ro,keep){
+  var f=await fastPlan(s,i);
+  if(f){try{await fastDraw(f,cx,vp);PE.fastN=(PE.fastN||0)+1;return}catch(x){s.fast[i]=Promise.resolve(null);cx.save();cx.setTransform(1,0,0,1,0,0);cx.fillStyle="#fff";cx.fillRect(0,0,cx.canvas.width,cx.canvas.height);cx.restore()}}
+  var t=pg.render(ro||{canvasContext:cx,viewport:vp});keep&&keep(t);await t.promise;
+}
+PE.drawPg=drawPg;
+function fastPlan(s,i){
+  if(!window.createImageBitmap||!s||!s.bytes||!s.n||s.bytes.length/s.n<9e4)return Promise.resolve(null); /* ordinary typed pages are already quick */
+  if(!s.fast)s.fast={};
+  return s.fast[i]||(s.fast[i]=fastFind(s,i).catch(function(){return null}));
+}
+PE.fastPlan=fastPlan;
+var FASTOK={w:1,J:1,j:1,M:1,d:1,ri:1,i:1,g:1,G:1,rg:1,RG:1,k:1,K:1,cs:1,CS:1,sc:1,scn:1,SC:1,SCN:1,BMC:1,BDC:1,EMC:1,MP:1,DP:1,BX:1,EX:1,Tf:1,Tc:1,Tw:1,Tz:1,TL:1,Ts:1,Td:1,TD:1,Tm:1,"T*":1};
+async function fastFind(s,i){
+  var P=await lib("pdflib"),d=await srcDoc(s);if(d.isEncrypted)return null;
+  var ctx=d.context,node=d.getPage(i).node,an=node.lookup(PN("Annots"));
+  if(an&&!(an.asArray&&!an.asArray().length))return null;
+  var res=null;try{res=node.Resources()}catch(x){}
+  var ops=lexCS(contentBytes(ctx,node)),g={m:[1,0,0,1,0,0],tr:0},st=[],hit=null,bt=false;
+  for(var k=0;k<ops.length;k++){
+    var o=ops[k],a=o.a,n=o.op;
+    if(n==="q"){st.push(g);continue}
+    if(n==="Q"){if(st.length)g=st.pop();continue}
+    if(n==="cm"){if(a.length!==6||a.some(function(t){return t.t!=="#"}))return null;g={m:mmul(a.map(function(t){return t.v}),g.m),tr:g.tr};continue}
+    if(n==="BT"){bt=true;continue}
+    if(n==="ET"){bt=false;continue}
+    if(n==="Tr"){g={m:g.m,tr:a[0]&&a[0].t==="#"?a[0].v:0};continue}
+    if(n==="Tj"||n==="TJ"||n==="'"||n==='"'){if(g.tr!==3)return null;continue}
+    if(n==="Do"){if(hit||bt||!a[0]||a[0].t!=="n")return null;var xr=resGet(res,"XObject",a[0].v),xo=xr&&xr.obj;if(!(xo instanceof P.PDFRawStream))return null;hit={xo:xo,m:g.m};continue}
+    if(FASTOK[n])continue;
+    return null;
+  }
+  if(!hit)return null;
+  var D=hit.xo.dict,G=function(k){return D.lookup(PN(k))};
+  if(nmv(G("Subtype"))!=="Image"||G("SMask")||G("Mask")||G("Decode")||String(G("ImageMask"))==="true"||nv(G("BitsPerComponent"))!==8)return null;
+  var fl=G("Filter"),fa=fl&&fl.asArray?fl.asArray().map(function(x){return nmv(ctx.lookup(x))}):[nmv(fl)];
+  if(fa.length!==1||fa[0]!=="DCTDecode")return null;
+  var dp=G("DecodeParms");if(dp&&(dp.asArray?dp.asArray():[dp]).some(function(x){return String(ctx.lookup(x))!=="null"}))return null;
+  var cs=G("ColorSpace"),nc=0;
+  if(cs&&cs.asArray){var ca=cs.asArray();if(ca.length===2&&nmv(ctx.lookup(ca[0]))==="ICCBased"){var ic=ctx.lookup(ca[1]),N=ic&&ic.dict&&nv(ic.dict.lookup(PN("N")));if(N===1||N===3)nc=N}}
+  else{var cn=nmv(cs);nc=cn==="DeviceRGB"?3:cn==="DeviceGray"?1:0}
+  var b=hit.xo.contents,j=jpegInfo(b),W=nv(G("Width")),H=nv(G("Height"));
+  if(!nc||!j||j.nc!==nc||!(W>0&&H>0))return null;
+  return{jpg:b,m:hit.m,W:W,H:H};
+}
+/* colour parts of a JPEG; null when it is a kind the browser might show differently (turned by its own settings, unusual coding) */
+function jpegInfo(b){
+  if(!b||b.length<8||b[0]!==255||b[1]!==216)return null;var i=2,n=b.length;
+  while(i+3<n){
+    if(b[i]!==255){i++;continue}
+    var m=b[i+1];if(m===255){i++;continue}
+    if(m===216||m===1||(m>=208&&m<=215)){i+=2;continue}
+    var L=(b[i+2]<<8)|b[i+3];
+    if(m===225&&L>16&&b[i+4]===69&&b[i+5]===120&&b[i+6]===105&&b[i+7]===102&&exifRot(b,i+10,Math.min(n,i+2+L))>1)return null;
+    if(m>=192&&m<=207&&m!==196&&m!==200&&m!==204){if(m>194)return null;var c=b[i+9];return c===1||c===3?{nc:c}:null}
+    if(m===218||m===217)return null;
+    i+=2+L;
+  }
+  return null;
+}
+function exifRot(b,s,e){
+  if(s+8>e)return 0;var le=b[s]===73,u16=function(o){return le?b[o]|(b[o+1]<<8):(b[o]<<8)|b[o+1]},u32=function(o){return le?(b[o]|(b[o+1]<<8)|(b[o+2]<<16))+b[o+3]*16777216:b[o]*16777216+((b[o+1]<<16)|(b[o+2]<<8)|b[o+3])};
+  var f=s+u32(s+4);if(f+2>e)return 0;var cnt=u16(f);
+  for(var k=0;k<cnt;k++){var t=f+2+k*12;if(t+12>e)return 0;if(u16(t)===274)return u16(t+8)}
+  return 0;
+}
+/* the picture is read and shrunk to screen size by a small background helper, so the screen never waits for it */
+/* two helpers, so two pages are made ready at the same time */
+var bmW=null,bmQ={},bmN=0,bmI=0;
+function bmWorker(){
+  if(bmW===null){
+    bmW=[];
+    try{
+      var src="onmessage=async function(e){var d=e.data;try{var b=await createImageBitmap(d.b,d.o);postMessage({id:d.id,bm:b},[b])}catch(x){postMessage({id:d.id,err:String(x&&x.message||x)})}}",url=URL.createObjectURL(new Blob([src],{type:"text/javascript"}));
+      for(var n=0;n<2;n++){(function(){var w=new Worker(url);
+        w.onmessage=function(e){var q=bmQ[e.data.id];delete bmQ[e.data.id];if(q)e.data.bm?q.ok(e.data.bm):q.no(new Error(e.data.err))};
+        w.onerror=function(){bmW=bmW.filter(function(x){return x!==w});for(var k in bmQ)if(bmQ[k].w===w){bmQ[k].no(new Error("helper stopped"));delete bmQ[k]}};
+        bmW.push(w)})()}
+    }catch(x){}
+  }
+  return bmW.length?bmW[(bmI++)%bmW.length]:null;
+}
+function bmMake(blob,o){
+  var w=bmWorker();if(!w)return createImageBitmap(blob,o);
+  return new Promise(function(ok,no){var id=++bmN;bmQ[id]={ok:ok,no:no,w:w};try{w.postMessage({id:id,b:blob,o:o})}catch(x){delete bmQ[id];createImageBitmap(blob,o).then(ok,no)}});
+}
+async function fastDraw(f,cx,vp){
+  var T=mmul(mmul([1,0,0,-1,0,1],f.m),vp.transform),e=1e-9;
+  /* a straight (or quarter-turned) picture is put on whole screen dots, the same way the PDF viewer does, so it lines up exactly */
+  if(Math.abs(T[1])<e&&Math.abs(T[2])<e||Math.abs(T[0])<e&&Math.abs(T[3])<e){var x0=Math.round(T[4]),y0=Math.round(T[5]),x1=Math.round(T[0]+T[2]+T[4]),y1=Math.round(T[1]+T[3]+T[5]);
+    T=Math.abs(T[1])<e?[x1-x0||1,0,0,y1-y0||1,x0,y0]:[0,y1-y0||1,x1-x0||1,0,x0,y0]}
+  var rw=Math.round(Math.hypot(T[0],T[1])),rh=Math.round(Math.hypot(T[2],T[3]));
+  if(!(rw>0&&rh>0))throw new Error("size");
+  if(!f.blob)f.blob=new Blob([f.jpg],{type:"image/jpeg"});
+  var o={colorSpaceConversion:"none"};if(rw<f.W&&rh<f.H){o.resizeWidth=rw;o.resizeHeight=rh;o.resizeQuality="high"}
+  var bm=await bmMake(f.blob,o);
+  try{cx.save();cx.setTransform(T[0],T[1],T[2],T[3],T[4],T[5]);cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality="high";cx.drawImage(bm,0,0,1,1);cx.restore()}
+  finally{try{bm.close()}catch(x){}}
+}
 function pgEl(id){return pagesEl.querySelector('.pg[data-id="'+id+'"]')}
 function redrawPage(p){var el=pgEl(p.id);el&&drawOv(p,el)}
 
@@ -1651,7 +1769,7 @@ async function ocrCanvas(p,extra){
   var s=S.srcs[p.src],G=geo[p.src+":"+p.i],pg=await s.doc.getPage(p.i+1),rot=(G.R+p.r+(extra||0))%360,v1=pg.getViewport({scale:1,rotation:rot});
   var sc=Math.max(1,Math.min(4.2,2600/Math.max(v1.width,v1.height))),vp=pg.getViewport({scale:sc,rotation:rot}),cv=document.createElement("canvas");
   cv.width=Math.round(vp.width);cv.height=Math.round(vp.height);var cx=cv.getContext("2d",{willReadFrequently:true});cx.fillStyle="#fff";cx.fillRect(0,0,cv.width,cv.height);
-  await pg.render({canvasContext:cx,viewport:vp}).promise;
+  await drawPg(s,p.i,pg,cx,vp);
   return{cv:cv,cx:cx,vp:vp,sc:sc,G:G};
 }
 /* paper colour and ink colour inside a line */
@@ -1906,7 +2024,7 @@ function thumbs(){
   S.pages.forEach(function(p,n){var d=document.createElement("div"),on=S.pick.has(p.id);d.className="th";d.setAttribute("role","option");d.setAttribute("data-id",p.id);d.setAttribute("aria-selected",on);d.setAttribute("aria-label","Page "+(n+1));d.innerHTML='<span class="ck">'+(on?"&#10003;":"")+'</span><canvas></canvas><span class="n">'+(n+1)+"</span>";box.appendChild(d);tio.observe(d)});
   updPanel();
 }
-async function thumbRender(d){var p=pageById(d.getAttribute("data-id"));if(!p)return;var key=p.src+p.i+p.r;if(d._k===key)return;d._k=key;try{var s=S.srcs[p.src],g=geo[p.src+":"+p.i],pg=await s.doc.getPage(p.i+1),dm=dims(p),sc=Math.min(104/dm.w,140/dm.h),dpr=Math.min(window.devicePixelRatio||1,2),vp=pg.getViewport({scale:sc*dpr,rotation:(g.R+p.r)%360}),cv=d.querySelector("canvas");cv.width=Math.floor(vp.width);cv.height=Math.floor(vp.height);cv.style.width=vp.width/dpr+"px";cv.style.height=vp.height/dpr+"px";var cx=cv.getContext("2d");cx.fillStyle="#fff";cx.fillRect(0,0,cv.width,cv.height);await pg.render({canvasContext:cx,viewport:vp}).promise}catch(x){d._k=null}}
+async function thumbRender(d){var p=pageById(d.getAttribute("data-id"));if(!p)return;var key=p.src+p.i+p.r;if(d._k===key)return;d._k=key;try{var s=S.srcs[p.src],g=geo[p.src+":"+p.i],pg=await s.doc.getPage(p.i+1),dm=dims(p),sc=Math.min(104/dm.w,140/dm.h),dpr=Math.min(window.devicePixelRatio||1,2),vp=pg.getViewport({scale:sc*dpr,rotation:(g.R+p.r)%360}),cv=d.querySelector("canvas");cv.width=Math.floor(vp.width);cv.height=Math.floor(vp.height);cv.style.width=vp.width/dpr+"px";cv.style.height=vp.height/dpr+"px";var cx=cv.getContext("2d");cx.fillStyle="#fff";cx.fillRect(0,0,cv.width,cv.height);await drawPg(s,p.i,pg,cx,vp)}catch(x){d._k=null}}
 function updPanel(){var n=S.pick.size;$("pInfo").textContent=n?n+" of "+S.pages.length+" page"+(S.pages.length===1?"":"s")+" selected":"Tap pages to select them, then pick what to do.";["pRotL","pRotR","pUp","pDown","pDel","pExtract"].forEach(function(id){$(id).disabled=!n});$("bSelAll").textContent=n&&n===S.pages.length?"Select none":"Select all"}
 $("thumbs").addEventListener("click",function(e){var d=e.target.closest(".th");if(!d)return;var id=d.getAttribute("data-id");S.pick.has(id)?S.pick.delete(id):S.pick.add(id);var on=S.pick.has(id);d.setAttribute("aria-selected",on);d.querySelector(".ck").innerHTML=on?"&#10003;":"";updPanel()});
 $("bSelAll").onclick=function(){if(S.pick.size===S.pages.length)S.pick.clear();else S.pages.forEach(function(p){S.pick.add(p.id)});thumbs()};
