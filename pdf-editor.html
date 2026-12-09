@@ -2486,6 +2486,15 @@ document.addEventListener("keydown",function(e){
   if((e.key==="Delete"||e.key==="Backspace")&&S.sel){e.preventDefault();var o=objById(S.sel),p=o&&pageById(o.pg);S.objs=S.objs.filter(function(x){return x.id!==S.sel});S.sel=null;commit();p&&redrawPage(p);showOtb();return}
   if(e.key==="Escape"){if(S.tool!=="select")setTool("select");else select(null)}
 });
+/* a double-click on a word picks just the word. Windows also picks the space after it, so a word typed over it would run into the next word */
+document.addEventListener("dblclick",function(){
+  var a=document.activeElement;if(!a)return;
+  if(a.tagName==="INPUT"||a.tagName==="TEXTAREA"){try{var s0=a.selectionStart,s1=a.selectionEnd,v=a.value,b=s1;if(typeof s0!=="number"||s1<=s0)return;while(b>s0&&/[ \t]/.test(v.charAt(b-1)))b--;if(b>s0&&b!==s1)a.setSelectionRange(s0,b)}catch(x){}return}
+  if(!a.isContentEditable)return;
+  var s=window.getSelection();if(!s||!s.rangeCount)return;var r=s.getRangeAt(0),t=r.toString(),m=/[ \t\u00a0]+$/.exec(t);if(r.collapsed||!m||m[0].length===t.length)return;
+  var n=m[0].length,ec=r.endContainer,eo=r.endOffset;
+  try{if(ec.nodeType===3&&eo>=n){var r2=r.cloneRange();r2.setEnd(ec,eo-n);s.removeAllRanges();s.addRange(r2)}else if(s.modify){for(var i=0;i<n;i++)s.modify("extend","backward","character")}}catch(x){}
+},true);
 var lastW=0,rt=0;window.addEventListener("resize",function(){clearTimeout(rt);rt=setTimeout(function(){var w=scrollEl.clientWidth;if(Math.abs(w-lastW)>2){lastW=w;S.pages.length&&layout()}else showOtb()},180)});
 window.addEventListener("beforeunload",function(e){if(!EMB&&isDirty()){e.preventDefault();e.returnValue=""}});
 
