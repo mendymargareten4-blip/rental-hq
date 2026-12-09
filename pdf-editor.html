@@ -42,6 +42,7 @@ input,select,textarea{font:inherit}
 .ob textarea{position:absolute;left:0;top:0;border:0;outline:2px solid #0ea5e9;background:rgba(255,255,255,.85);resize:none;overflow:hidden;padding:0;margin:0;white-space:pre;font-family:Helvetica,Arial,sans-serif;line-height:1.2;color:#000}
 .ob input.wi{position:absolute;left:-3px;border:0;outline:2px solid #0ea5e9;padding:0 3px;margin:0;line-height:1;box-sizing:content-box;min-width:40px;background:#fff}
 .wm{position:absolute;pointer-events:none}
+.ob .wpe{position:absolute;margin:0;padding:0;border:0;outline:2px solid #0ea5e9;outline-offset:2px;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;text-align-last:left;cursor:text;-webkit-user-select:text;user-select:text;box-sizing:content-box;-webkit-text-size-adjust:none;text-size-adjust:none}
 .ob[data-t="words"]{overflow:visible}
 .ob[data-t="words"]:not(.sel):hover{outline:1px dashed #0ea5e9}
 .wb{position:absolute;pointer-events:none;border:1px dashed rgba(14,165,233,.7);background:rgba(14,165,233,.07);border-radius:2px;transform-origin:50% 50%;box-sizing:border-box}
@@ -256,7 +257,7 @@ PE.todayStr=todayStr;
 /* Letters the PDF's standard font can hold (Windows-1252). Anything else is left out with a note. */
 var W1252="\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178";
 function okCh(c){var n=c.charCodeAt(0);return c==="\n"||(n>=32&&n<=126)||(n>=160&&n<=255)||W1252.indexOf(c)>=0}
-function cleanText(s){s=String(s||"").replace(/\r\n?/g,"\n").replace(/\t/g,"    ").replace(/[\u00A0\u2007\u202F]/g," ").replace(/[\u2010\u2011\u2012\u2212]/g,"-").replace(/[\u02BC\u2032]/g,"'").replace(/[\u2033]/g,'"');var bad=[],out="";Array.from(s).forEach(function(c){if(okCh(c))out+=c;else if(bad.indexOf(c)<0)bad.push(c)});return{s:out,bad:bad}}
+function cleanText(s){s=String(s||"").replace(/\r\n?/g,"\n").replace(/\t/g,"    ").replace(/[\u00A0\u2007\u202F]/g," ").replace(/[\u2010\u2011\u2012\u2212]/g,"-").replace(/[\u02BC\u2032]/g,"'").replace(/[\u2033]/g,'"').replace(/\ufb00/g,"ff").replace(/\ufb01/g,"fi").replace(/\ufb02/g,"fl").replace(/\ufb03/g,"ffi").replace(/\ufb04/g,"ffl").replace(/[\ufb05\ufb06]/g,"st");var bad=[],out="";Array.from(s).forEach(function(c){if(okCh(c))out+=c;else if(bad.indexOf(c)<0)bad.push(c)});return{s:out,bad:bad}}
 PE.cleanText=cleanText;
 
 /* ---------- geometry ----------
@@ -693,7 +694,7 @@ var drag=null;
 pagesEl.addEventListener("pointerdown",function(ev){
   if(ev.button>0)return;
   var pe=ev.target.closest(".pg");if(!pe)return;var p=pageById(pe.getAttribute("data-id"));if(!p)return;
-  if((ev.target.tagName==="TEXTAREA"||ev.target.tagName==="INPUT")&&ev.target.closest(".ob"))return;
+  if(((ev.target.tagName==="TEXTAREA"||ev.target.tagName==="INPUT")&&ev.target.closest(".ob"))||ev.target.closest(".wpe"))return;
   if(ev.target.closest(".fld")&&S.tool==="select")return;
   var hd=ev.target.closest(".hd"),obE=ev.target.closest(".ob");
   /* a changed line is part of the page: Black-out, White-out, Highlight and the rest go on top of it */
@@ -720,7 +721,9 @@ pagesEl.addEventListener("pointermove",function(ev){
 /* one tap on text starts changing it (dragging it still moves it) */
 var quietOtb=0;
 function endDrag(){if(!drag)return;var d=drag;drag=null;if(d.moved){commit();select(d.o.id);return}
-  if((d.o.t==="text"||d.o.t==="words")&&!d.rs){if(S.edit===d.o.id){var ta=pagesEl.querySelector('.ob[data-oid="'+d.o.id+'"] textarea,.ob[data-oid="'+d.o.id+'"] input.wi');ta&&ta.focus({preventScroll:true});return}quiet(d.pt);startEdit(d.o)}else select(d.o.id)}
+  if((d.o.t==="text"||d.o.t==="words")&&!d.rs){if(S.edit===d.o.id){var ta=pagesEl.querySelector('.ob[data-oid="'+d.o.id+'"] textarea,.ob[data-oid="'+d.o.id+'"] input.wi,.ob[data-oid="'+d.o.id+'"] .wpe');ta&&ta.focus({preventScroll:true});return}quiet(d.pt);
+    if(d.o.para){var pe2=pgEl(d.p.id),pr2=pe2&&pe2.getBoundingClientRect();if(pr2)S.caretAt={pg:d.p.id,X:(d.x-pr2.left)/Z,Y:(d.y-pr2.top)/Z}}
+    startEdit(d.o)}else select(d.o.id)}
 /* on a phone the finger's tap can land on the small bar that just opened under it; a mouse click can't, so it isn't held back */
 function quiet(pt){quietOtb=pt==="mouse"?0:Date.now()+450}
 var tap=null;
@@ -732,7 +735,7 @@ pagesEl.addEventListener("pointerup",function(ev){if(tap){placeTap(ev);return}en
 pagesEl.addEventListener("pointercancel",function(){tap=null;endDrag()});
 scrollEl.addEventListener("pointerdown",function(ev){if(ev.button>0||ev.target.closest(".pg"))return;if(S.edit)finishEdit();if(S.sel)select(null)});
 /* phones only open the keyboard from a tap, so focus the text box again on the tap itself */
-pagesEl.addEventListener("click",function(){if(!S.edit)return;var ta=pagesEl.querySelector('.ob[data-oid="'+S.edit+'"] textarea,.ob[data-oid="'+S.edit+'"] input.wi');if(ta&&document.activeElement!==ta){try{ta.focus({preventScroll:true})}catch(x){}}});
+pagesEl.addEventListener("click",function(){if(!S.edit)return;var ta=pagesEl.querySelector('.ob[data-oid="'+S.edit+'"] textarea,.ob[data-oid="'+S.edit+'"] input.wi,.ob[data-oid="'+S.edit+'"] .wpe');if(ta&&document.activeElement!==ta){try{ta.focus({preventScroll:true})}catch(x){}}});
 pagesEl.addEventListener("dblclick",function(ev){var e=ev.target.closest(".ob");if(!e)return;var o=objById(e.getAttribute("data-oid"));o&&(o.t==="text"||o.t==="words")&&S.edit!==o.id&&startEdit(o)});
 
 function select(id){
@@ -776,7 +779,7 @@ function showOtb(){
   if(!o||!e){b.hidden=true;return}
   var h="";
   if(o.t==="text"){h+=(S.edit===o.id?"":'<button class="btn" data-a="edit" type="button">Edit</button>')+'<button class="btn" data-a="sm" type="button" aria-label="Smaller text">A&#8722;</button><button class="btn" data-a="lg" type="button" aria-label="Bigger text">A+</button>';COLS.forEach(function(c){h+='<button class="btn sw" type="button" data-a="col" data-c="'+c[0]+'" aria-label="'+c[1]+'" style="background:'+c[0]+(o.col===c[0]?";box-shadow:0 0 0 2px #38bdf8":"")+'"></button>'})}
-  if(o.t==="words"){h+=(S.edit===o.id?"":'<button class="btn" data-a="edit" type="button">Change</button>')+'<button class="btn" data-a="sm" type="button" aria-label="Smaller text">A&#8722;</button><button class="btn" data-a="lg" type="button" aria-label="Bigger text">A+</button>';COLS.forEach(function(c){h+='<button class="btn sw" type="button" data-a="col" data-c="'+c[0]+'" aria-label="'+c[1]+'" style="background:'+c[0]+(o.col===c[0]?";box-shadow:0 0 0 2px #38bdf8":"")+'"></button>'});if(o.ocr)h+='<button class="btn" data-a="fam" type="button" style="font-family:'+famCss(o.fam).replace(/'/g,"")+'">Font: '+({sans:"Plain",serif:"Times",mono:"Typewriter"}[o.fam]||"Plain")+'</button>';h+='<button class="btn" data-a="wrm" type="button">Remove words</button><button class="btn" data-a="del" type="button">Put back</button>'}
+  if(o.t==="words"){h+=(S.edit===o.id?"":'<button class="btn" data-a="edit" type="button">Change</button>')+'<button class="btn" data-a="sm" type="button" aria-label="Smaller text">A&#8722;</button><button class="btn" data-a="lg" type="button" aria-label="Bigger text">A+</button>';COLS.forEach(function(c){h+='<button class="btn sw" type="button" data-a="col" data-c="'+c[0]+'" aria-label="'+c[1]+'" style="background:'+c[0]+(o.col===c[0]?";box-shadow:0 0 0 2px #38bdf8":"")+'"></button>'});if(o.ocr)h+='<button class="btn" data-a="fam" type="button" style="font-family:'+famCss(o.fam).replace(/'/g,"")+'">Font: '+({sans:"Plain",serif:"Times",mono:"Typewriter"}[o.fam]||"Plain")+'</button>';if(o.para)h+='<button class="btn" data-a="one" type="button">Just this line</button>';h+='<button class="btn" data-a="wrm" type="button">Remove words</button><button class="btn" data-a="del" type="button">Put back</button>'}
   else h+='<button class="btn bad" data-a="del" type="button">Delete</button>';
   b.innerHTML=h;b.hidden=false;
   var r=e.getBoundingClientRect(),bw=b.offsetWidth,bh=b.offsetHeight,x=Math.max(6,Math.min(window.innerWidth-bw-6,r.left+r.width/2-bw/2)),y=r.top-bh-10;if(y<70)y=r.bottom+10;if(y>window.innerHeight-bh-6)y=Math.max(6,r.top+6);
@@ -787,11 +790,12 @@ $("otb").addEventListener("click",function(ev){
   if(Date.now()<quietOtb)return;var t=ev.target.closest("[data-a]");if(!t)return;var o=objById(S.sel);if(!o)return;var a=t.getAttribute("data-a"),p=pageById(o.pg);
   if(a==="del"){S.edit===o.id&&(S.edit=null);S.objs=S.objs.filter(function(x){return x.id!==o.id});S.sel=null;commit();redrawPage(p);showOtb();return}
   if(a==="edit"){startEdit(o);return}
-  var EDQ='.ob[data-oid="'+o.id+'"] textarea,.ob[data-oid="'+o.id+'"] input.wi';
-  if(a==="wrm"){S.edit===o.id&&(S.edit=null);o.s="";wLayout(o);commit();redrawPage(p);showOtb();return}
-  if(a==="sm"||a==="lg"){var ed=S.edit===o.id,ta=ed&&pagesEl.querySelector(EDQ);if(ta){o.s=cleanText(ta.value).s}o.fs=Math.max(4,Math.min(72,Math.round((o.fs+(a==="lg"?1:-1))*2)/2));if(o.t==="words")wLayout(o);else{S.lastFs=o.fs;var z=textSize(o);resizeKeepTL(o,z.w,z.h)}if(!ed)commit();redrawPage(p);showOtb();return}
-  if(a==="fam"){o.fam={sans:"serif",serif:"mono",mono:"sans"}[o.fam]||"sans";var ta3=S.edit===o.id&&pagesEl.querySelector(EDQ);if(ta3){o.s=cleanText(ta3.value).s;ta3.style.fontFamily=famCss(o.fam)}wLayout(o);if(!ta3)commit();redrawPage(p);showOtb();return}
-  if(a==="col"){o.col=t.getAttribute("data-c");if(o.t!=="words")S.lastCol=o.col;var ta2=S.edit===o.id&&pagesEl.querySelector(EDQ);if(ta2){o.s=cleanText(ta2.value).s}else commit();redrawPage(p);showOtb();return}
+  if(a==="one"){paraOneLine(o);return}
+  var EDQ='.ob[data-oid="'+o.id+'"] textarea,.ob[data-oid="'+o.id+'"] input.wi,.ob[data-oid="'+o.id+'"] .wpe';
+  if(a==="wrm"){S.edit===o.id&&(S.edit=null);o.s="";if(o.para)o.runs=[];wLayout(o);commit();redrawPage(p);showOtb();return}
+  if(a==="sm"||a==="lg"){var ed=S.edit===o.id,ta=ed&&pagesEl.querySelector(EDQ);if(ta)grabEd(o,ta);o.fs=Math.max(4,Math.min(72,Math.round((o.fs+(a==="lg"?1:-1))*2)/2));if(o.t==="words")wLayout(o);else{S.lastFs=o.fs;var z=textSize(o);resizeKeepTL(o,z.w,z.h)}if(!ed)commit();redrawPage(p);showOtb();return}
+  if(a==="fam"){o.fam={sans:"serif",serif:"mono",mono:"sans"}[o.fam]||"sans";var ta3=S.edit===o.id&&pagesEl.querySelector(EDQ);if(ta3){grabEd(o,ta3);ta3.style.fontFamily=famCss(o.fam)}wLayout(o);if(!ta3)commit();redrawPage(p);showOtb();return}
+  if(a==="col"){o.col=t.getAttribute("data-c");if(o.t!=="words")S.lastCol=o.col;var ta2=S.edit===o.id&&pagesEl.querySelector(EDQ);if(ta2){grabEd(o,ta2)}else commit();redrawPage(p);showOtb();return}
 });
 scrollEl.addEventListener("scroll",function(){if(!$("otb").hidden)showOtb()},{passive:true});
 
@@ -1147,6 +1151,7 @@ function famCss(f){return f==="serif"?"'Times New Roman',Times,serif":f==="mono"
 var mcv2=null;
 function wMeasure(o){mcv2=mcv2||document.createElement("canvas");var c=mcv2.getContext("2d");c.font=(o.it?"italic ":"")+(o.b?"bold ":"")+"100px "+famCss(o.fam);return c.measureText(o.s||"").width/100*o.fs}
 function wLayout(o){
+  if(o.para){paraBox(o);return}
   /* a line that isn't changed yet keeps the PDF's own width (no need to measure it) */
   var same=o.s===o.orig&&o.fs===o.fs0&&o.fam===(o.fam0||o.fam);
   var T=Math.max(o.ascR*o.fs0,o.ascR*o.fs),B=Math.max(o.dscR*o.fs0,o.dscR*o.fs),W=Math.max(o.L,same?0:wMeasure(o)+1,o._wmin||0),h=T+B,r=o.a*Math.PI/180,ux=Math.cos(r),uy=Math.sin(r),vx=-uy,vy=ux;
@@ -1154,6 +1159,7 @@ function wLayout(o){
 }
 PE.wLayout=wLayout;
 function wInner(o){
+  if(o.para)return paraInner(o);
   var mTop=o.T-o.ascR*o.fs0,mH=(o.ascR+o.dscR)*o.fs0,bg=o.mask||"#ffffff";
   var h='<div class="wm" style="left:0;top:'+(mTop/o.h*100)+"%;width:"+(Math.min(Math.max(o.L,o._wmin||0)+0.8,o.w)/o.w*100)+"%;height:"+(mH/o.h*100)+"%;background:"+bg+(o.s?"":";outline:1px dashed #94a3b8")+'"></div>';
   if(o.s)h+='<svg viewBox="0 0 '+o.w+" "+o.h+'" preserveAspectRatio="none" style="position:absolute;left:0;top:0;overflow:visible"><text x="0" y="'+o.T+'" font-family="'+esc(famCss(o.fam))+'" font-size="'+o.fs+'" fill="'+o.col+'"'+(o.b?' font-weight="bold"':"")+(o.it?' font-style="italic"':"")+' style="white-space:pre">'+esc(o.s)+"</text></svg>";
@@ -1165,7 +1171,7 @@ PE.wInner=wInner;
    A page with changed lines or black-outs is shown from a one-page copy that has the changes really made
    (the old letters taken out, the new ones written in the PDF's font), built the same way as when saving. */
 function pvObjs(p){return S.objs.filter(function(o){return o.pg===p.id&&((o.t==="words"&&!o.ocr)||o.t==="black")})}
-function pvSig(p){var os=pvObjs(p);if(!os.length)return"";return JSON.stringify(os.map(function(o){return o.t==="words"?[o.ids.length,o.ids[0],o.s,o.fs,o.col,o.mask]:[Math.round(o.cx*10),Math.round(o.cy*10),Math.round(o.w*10),Math.round(o.h*10),o.a]}))}
+function pvSig(p){var os=pvObjs(p);if(!os.length)return"";return JSON.stringify(os.map(function(o){return o.t==="words"?[o.ids.length,o.ids[0],o.para?JSON.stringify(o.runs):o.s,o.fs,o.col,o.mask]:[Math.round(o.cx*10),Math.round(o.cy*10),Math.round(o.w*10),Math.round(o.h*10),o.a]}))}
 var pvCache={};
 function pvGet(p,sig){
   var k=p.src+":"+p.i,c=pvCache[k];if(c&&c.sig===sig)return c.pr;
@@ -1173,6 +1179,7 @@ function pvGet(p,sig){
   var pr=(async function(){
     var P=await lib("pdflib"),s=S.srcs[p.src],src=await srcDoc(s),pv=await P.PDFDocument.create(),cp=await pv.copyPages(src,[p.i]);pv.addPage(cp[0]);
     var info={lost:0,std:0,words:0,gone:0,annots:0,paths:0,removed:0,flat:[]};await pageEdits(P,pv,0,s,p,geo[k],objs,info,p.i);
+    if(info.para)objs.forEach(function(o){var ks=info.para[o.id];if(ks&&ks<0.995)setTimeout(function(){paraWarn(o.id,ks,o.s+"|"+o.fs)},0)});
     var b=await pv.save();return await openPdfjs(b);
   })();
   pvCache[k]={sig:sig,pr:pr};
@@ -1210,7 +1217,7 @@ function wBoxGeo(pc){var T=pc.ascR*pc.sz,B=pc.dscR*pc.sz,r=pc.a*Math.PI/180,ux=M
 function wordsBoxes(p,ov){
   var G=geo[p.src+":"+p.i];if(!G)return;
   if(!G.wp){if(S.srcs[p.src]&&S.srcs[p.src].kind!=="pic")wNeed(p);return}
-  var done={};S.objs.forEach(function(o){if(o.t==="words"&&o.pg===p.id)done[o.pk]=1});
+  var done={};S.objs.forEach(function(o){if(o.t==="words"&&o.pg===p.id){done[o.pk]=1;(o.pks||[]).forEach(function(k){done[k]=1})}});
   G.wp.forEach(function(pc){if(done[pc.pk])return;var e=document.createElement("div");e.className="wb"+(S.hits&&S.hits.has(pc.pk)?" hit":"");posObj(e,wBoxGeo(pc),p);ov.appendChild(e)});
 }
 /* pages whose words still have to be read: one page at a time, nearest to the screen first, with a pause in between so clicks are answered at once */
@@ -1253,16 +1260,21 @@ function newWords(p,pc){
 async function wordsTap(p,X,Y,pt){
   var s=S.srcs[p.src],open=!!(S.edit||S.sel),close=function(){if(S.edit)finishEdit();select(null)},near=(pt&&pt!=="mouse"?14:8)/(Z||1);
   if(!s){if(open){close();return}toast("This page has no words to change. Use Add text to add some.",7000);return}
-  var b=toBase(p,X,Y),ex=S.objs.filter(function(o){return o.t==="words"&&o.pg===p.id}),hitO=null,hitF=function(near){ex.forEach(function(o){if(!hitO&&wHit([{bx:o.bx,by:o.by,a:o.a,L:Math.max(o.L,o.w),ascR:o.ascR,dscR:o.dscR,sz:o.fs0}],b[0],b[1],near))hitO=o})};
+  var b=toBase(p,X,Y),ex=S.objs.filter(function(o){return o.t==="words"&&o.pg===p.id}),hitO=null,hitF=function(near){ex.forEach(function(o){if(!hitO&&o.para){if(paraHit(o,b[0],b[1],near))hitO=o;return}if(!hitO&&wHit([{bx:o.bx,by:o.by,a:o.a,L:Math.max(o.L,o.w),ascR:o.ascR,dscR:o.dscR,sz:o.fs0}],b[0],b[1],near))hitO=o})};
   hitF(0);if(hitO){startEdit(hitO);return}
   var pcs=await loadWords(p);
   if(await isScan(p)){if(open){close();return}await offerRead(p);return}
   if(!pcs.length){if(open){close();return}toast(geo[p.src+":"+p.i].wpErr?"The words on this page couldn't be read.":"There are no words on this page that can be changed. Use Add text to add some.",7000);return}
   var pc=wHit(pcs,b[0],b[1]);
   if(!pc){hitF(near);if(hitO){startEdit(hitO);return}pc=wHit(pcs,b[0],b[1],near)}
-  if(pc&&ex.some(function(o){return o.pk===pc.pk})){hitO=ex.filter(function(o){return o.pk===pc.pk})[0];startEdit(hitO);return}
+  var mineO=function(o){return o.pk===pc.pk||(o.pks&&o.pks.indexOf(pc.pk)>=0)};
+  if(pc&&ex.some(mineO)){hitO=ex.filter(mineO)[0];startEdit(hitO);return}
   if(!pc){if(open){close();return}toast("Tap right on the words you want to change.");return}
-  var o=newWords(p,pc);S.objs.push(o);if(!o.ocr)o.mask=wSample(p,o);startEdit(o);
+  /* a line that is part of a paragraph opens the whole paragraph ("Just this line" on the small bar opens only the line) */
+  var o=null;if(!S.oneLine){var par=paraFind(pcs,pc,ex);if(par)o=newPara(p,pcs,par,pc)}
+  if(!o)o=newWords(p,pc);S.objs.push(o);if(!o.ocr)o.mask=wSample(p,o);
+  if(o.para)S.caretAt={pg:p.id,X:X,Y:Y};
+  startEdit(o);
 }
 PE.wordsTap=wordsTap;PE.newWords=newWords;
 
@@ -1285,6 +1297,7 @@ function afterRender(p,el){var ch=false;S.objs.forEach(function(o){if(o.t==="wor
 
 /* typing in a changed line */
 function mountWords(o,e,p){
+  if(o.para){mountPara(o,e,p);return}
   if(o._wmin==null)o._wmin=o.w;
   e.innerHTML=wInner(o).replace(/<svg[\s\S]*<\/svg>/,"");
   var inp=document.createElement("input");inp.className="wi";inp.type="text";inp.value=o.s||"";inp.setAttribute("aria-label","Change these words");inp.spellcheck=true;inp.setAttribute("autocomplete","off");
@@ -1296,6 +1309,7 @@ function mountWords(o,e,p){
   e.appendChild(inp);fit();foc();setTimeout(function(){document.activeElement!==inp&&inp.isConnected&&foc()},30);
 }
 function finishWords(o,p){
+  if(o.para){finishPara(o,p);return}
   var inp=pagesEl.querySelector('.ob[data-oid="'+o.id+'"] input.wi');
   var c=cleanText(inp?inp.value:String(o.s||""));if(c.bad.length)toast("These letters can't go in the PDF and were left out: "+c.bad.join(" "),7000);
   o.s=c.s.replace(/\n/g," ").replace(/\s+$/,"").replace(/^\s+/,"");delete o._wmin;wLayout(o);
@@ -1325,8 +1339,11 @@ async function findRun(f,rep,mc){
   try{
     for(var i=0;i<S.pages.length;i++){
       var p=S.pages[i];
-      var pcs=await loadWords(p),here=0;
+      var pcs=await loadWords(p),here=0,seenP={};
       pcs.forEach(function(pc){
+        /* a line inside a changed paragraph: the paragraph's own text is searched (and changed) instead */
+        var po=S.objs.filter(function(x){return x.t==="words"&&x.para&&x.pg===p.id&&x.pks.indexOf(pc.pk)>=0})[0];
+        if(po){if(seenP[po.id])return;seenP[po.id]=1;var pm=po.s.match(re);if(!pm)return;here+=pm.length;po.pks.forEach(function(k){hits.add(k)});if(rep!=null){paraReplace(po,re,cleaned.s);made++}return}
         var o=S.objs.filter(function(x){return x.t==="words"&&x.pg===p.id&&x.pk===pc.pk})[0],txt=o?o.s:pc.str,m=txt.match(re);if(!m)return;
         here+=m.length;hits.add(pc.pk);
         if(rep!=null){if(!o){o=newWords(p,pc);S.objs.push(o)}o.s=txt.replace(re,function(){return cleaned.s});wLayout(o);made++}
@@ -1429,6 +1446,7 @@ async function pageEdits(P,d,pi,s,p,g,objs,info,spi){
   var stdFor=function(name){var nm="RhqS"+name.replace(/[^A-Za-z]/g,"");if(!fontSet[nm])fontSet[nm]=ctx.obj({Type:"Font",Subtype:"Type1",BaseFont:name,Encoding:"WinAnsiEncoding"});return nm};
   var bp=Bo.map(function(o){return objPoly(o,g,0.5)}),flat=false,dropPaths=[];
   Wo.forEach(function(o){
+    if(o.para){paraEdit(o,{byId:byId,rm:rm,masks:masks,texts:texts,fontFor:fontFor,stdFor:stdFor,bp:bp,info:info});return}
     var gs=(o.ids||[]).map(function(id){return byId[id]});
     if(!gs.length||gs.some(function(x){return!x})){info.lost++;return}
     gs.forEach(function(x){rm.add(gid(x))});
@@ -1853,7 +1871,7 @@ function ocrCovers(os){return os.filter(function(o){return o.t==="black"||o.t===
 function inPoly(poly,x,y){var ins=false;for(var i=0,j=poly.length-1;i<poly.length;j=i++){var a=poly[i],b=poly[j];if((a[1]>y)!==(b[1]>y)&&x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])ins=!ins}return ins}
 async function ocrLayer(P,out,pg,p,g,os,cache){
   if(!g.ocr||!g.wp)return 0;var pcs=g.wp.filter(function(x){return x.ocr});if(!pcs.length)return 0;
-  var changed={};os.forEach(function(o){if(o.t==="words"&&o.ocr)changed[o.pk]=1});
+  var changed={};os.forEach(function(o){if(o.t!=="words"||!o.ocr)return;/* in a paragraph only the lines that were typed again lose their old see-through words */if(o.para&&o.lines&&o.lines[0]&&o.lines[0].pks){var Ly=paraLayS(o),b=o.s?Math.min(o.lines.length,Ly.kBot==null?o.lines.length:Ly.kBot):o.lines.length;for(var j=o.s?(Ly.kTop||0):0;j<b;j++)o.lines[j].pks.forEach(function(k){changed[k]=1});return}changed[o.pk]=1;(o.pks||[]).forEach(function(k){changed[k]=1})});
   var covers=ocrCovers(os),font=cache.ocrFont||(cache.ocrFont=await out.embedFont(P.StandardFonts.Helvetica)),key=pg.node.newFontDictionary(font.name,font.ref),n=0;
   var ops=[P.pushGraphicsState(),P.beginText(),P.setTextRenderingMode(P.TextRenderingMode.Invisible)];
   pcs.forEach(function(pc){
@@ -1873,12 +1891,416 @@ async function ocrLayer(P,out,pg,p,g,os,cache){
 /* a changed line on a scanned page: the old words covered with the paper's colour, the new words typed on top */
 var STDF={sans:["Helvetica","HelveticaBold","HelveticaOblique","HelveticaBoldOblique"],serif:["TimesRoman","TimesRomanBold","TimesRomanItalic","TimesRomanBoldItalic"],mono:["Courier","CourierBold","CourierOblique","CourierBoldOblique"]};
 async function drawOcrWords(P,out,pg,o,g,cache){
+  if(o.para)return drawOcrPara(P,out,pg,o,g,cache);
   var deg=P.degrees(((g.R-o.a)%360+360)%360),U=function(lx,ly){var v=rot(o.a,lx-o.w/2,ly-o.h/2);return g.vp0.convertToPdfPoint(o.cx+v[0],o.cy+v[1])};
   var mTop=o.T-o.ascR*o.fs0,mH=(o.ascR+o.dscR)*o.fs0,mW=Math.min(o.L+0.8,o.w),q=U(0,mTop+mH);
   pg.drawRectangle({x:q[0],y:q[1],width:mW,height:mH,rotate:deg,borderWidth:0,color:rgbOf(P,o.mask||"#ffffff")});
   var txt=cleanText(o.s||"").s.replace(/\n/g," ");if(!txt.trim())return;
   var nm=STDF[o.fam||"sans"][(o.b?1:0)+(o.it?2:0)],f=cache["sf:"+nm]||(cache["sf:"+nm]=await out.embedFont(P.StandardFonts[nm])),q2=U(0,o.T);
   pg.drawText(txt,{x:q2[0],y:q2[1],size:o.fs,font:f,color:rgbOf(P,o.col),rotate:deg});
+}
+
+/* ==========================================================================
+   Changing a whole paragraph at once (Edit text).
+   A tap on a line that is part of a paragraph opens the whole paragraph in one typing box.
+   After typing, the words flow back into lines of the same width and the same line spacing.
+   A paragraph is kept as a changed-words item (t:"words") with para:1. It remembers:
+     lines  - the paragraph's lines as they were (their letters in the PDF, and where each line's text starts)
+     st     - the kinds of letters in it (font, bold, slanted, colour, size), runs - the text, each part with its kind
+     W, ind, bodyL - the width of the lines, where the first line starts and where the other lines start
+     lead   - the space from one line to the next, room - how much lower the last line may go before it runs into other words
+   ========================================================================== */
+var KEEPH=["co","self","non","ex","well","half","all","cross","x","e","one","two","three","four","five","six","seven","eight","nine","ten","twenty","thirty","forty","fifty","sixty","seventy","eighty","ninety"];
+function angD(a,b){var d=Math.abs(a-b)%360;return d>180?360-d:d}
+function paraChars(runs){var a=[];(runs||[]).forEach(function(r){Array.from(String(r[0])).forEach(function(c){a.push([c,r[1]])})});return a}
+function charsRuns(ch){var out=[];ch.forEach(function(c){var L=out[out.length-1];if(L&&L[1]===c[1])L[0]+=c[0];else out.push([c[0],c[1]])});return out}
+function runsText(runs){return(runs||[]).map(function(r){return r[0]}).join("")}
+
+/* the rows of words on a page: pieces side by side on one line joined into one row */
+function paraRows(pcs){
+  var groups=[];
+  /* the longest lines first: their slant is the surest. On a scanned page a short line's slant is only a guess, so it may be off a little more */
+  pcs.slice().sort(function(x,y){return(y.L||0)-(x.L||0)}).forEach(function(pc){if(!(pc.L>0&&pc.sz>0&&pc.str))return;var g=null;groups.forEach(function(G){if(!g&&angD(G.a,pc.a)<(pc.ocr?2:0.5))g=G});
+    if(!g){var r=pc.a*Math.PI/180;g={a:pc.a,ux:Math.cos(r),uy:Math.sin(r),its:[]};groups.push(g)}g.its.push({pc:pc})});
+  var rows=[];
+  groups.forEach(function(G){
+    G.its.forEach(function(x){x.al=x.pc.bx*G.ux+x.pc.by*G.uy;x.pp=-x.pc.bx*G.uy+x.pc.by*G.ux});
+    G.its.sort(function(x,y){return x.pp-y.pp});
+    var bands=[],band=null;
+    G.its.forEach(function(x){if(band&&x.pp-band.pp0<=0.25*Math.min(band.sz,x.pc.sz))band.its.push(x);else{band={pp0:x.pp,sz:x.pc.sz,its:[x]};bands.push(band)}});
+    bands.forEach(function(b){
+      b.its.sort(function(x,y){return x.al-y.al});var row=null;
+      b.its.forEach(function(x){var pc=x.pc,sz=pc.sz,gap=row?x.al-row.r:0;
+        if(row&&gap<=2*Math.max(row.sz,sz)&&gap>=-0.5*sz){row.pcs.push(pc);row.r=Math.max(row.r,x.al+pc.L);if(pc.str.length>row.big){row.big=pc.str.length;row.sz=sz;row.pp=x.pp}}
+        else{row={a:G.a,ux:G.ux,uy:G.uy,l:x.al,r:x.al+pc.L,pp:x.pp,sz:sz,pcs:[pc],big:pc.str.length,ocr:!!pc.ocr};rows.push(row)}});
+    });
+  });
+  return rows;
+}
+/* how wide the first word of a row is (about) */
+function firstWordW(r){var pc=r.pcs[0],m=/^\S+/.exec(pc.str);return m?pc.L*m[0].length/Math.max(1,pc.str.length):0}
+
+/* the paragraph a line belongs to, or null when the line stands alone (a heading, a table row, a line by itself) */
+function paraFind(pcs,pc,ex){
+  var rows=paraRows(pcs),r0=null;rows.forEach(function(r){if(r.pcs.indexOf(pc)>=0)r0=r});if(!r0)return null;
+  var sz=r0.sz,ocr=r0.ocr,tl=(ocr?1.2:0.6)*sz;
+  var szOk=function(r){var q=r.sz/sz;return ocr?q>0.75&&q<1.34:q>0.92&&q<1.09};
+  var same=rows.filter(function(r){return r!==r0&&r.ocr===ocr&&angD(r.a,r0.a)<0.5&&szOk(r)});
+  var step=function(cur,dir,lead){
+    var c=same.filter(function(r){var d=(r.pp-cur.pp)*dir;return d>0.9*sz&&d<=2.5*sz&&r.l<cur.r+sz&&r.r>cur.l-sz});
+    if(!c.length)return null;
+    c.sort(function(x,y){return Math.abs(x.pp-cur.pp)-Math.abs(y.pp-cur.pp)});var n=c[0],d=Math.abs(n.pp-cur.pp);
+    /* two things side by side on that line (a table, a form, two columns): not a paragraph */
+    if(c.some(function(r){return r!==n&&Math.abs(r.pp-n.pp)<0.3*sz}))return null;
+    if(lead&&Math.abs(d-lead)>Math.max((ocr?0.25:0.12)*lead,0.08*sz))return null;
+    if(Math.abs(n.l-cur.l)>8*sz)return null;
+    return{r:n,d:d};
+  };
+  /* the lines above and below at the same spacing (the spacing to the line just above or just below, whichever gives more lines) */
+  var grow=function(lead){var b=[r0],cur=r0,x;while(b.length<300&&(x=step(cur,1,lead))){b.push(x.r);cur=x.r}cur=r0;while(b.length<300&&(x=step(cur,-1,lead))){b.unshift(x.r);cur=x.r}
+    /* an end line that sits closer to the lines past it belongs to those lines (a form line, then a paragraph with tighter spacing) */
+    var tol=Math.max((ocr?0.25:0.12)*lead,0.08*sz);
+    while(b.length>1&&b[b.length-1]!==r0&&(x=step(b[b.length-1],1,null))&&x.d<lead-tol)b.pop();
+    while(b.length>1&&b[0]!==r0&&(x=step(b[0],-1,null))&&x.d<lead-tol)b.shift();
+    return b};
+  var dn=step(r0,1,null),upx=step(r0,-1,null),block=[r0];
+  [dn,upx].forEach(function(s){if(!s)return;var b=grow(s.d);if(b.length>block.length)block=b});
+  if(block.length<2)return null;
+  /* where most lines start; an indented line, or one sticking out to the left, starts a new paragraph */
+  var bodyL=block[0].l,bc=-1;
+  block.forEach(function(r){var c=0;block.forEach(function(q){if(Math.abs(q.l-r.l)<=tl)c++});if(c>bc||(c===bc&&r.l<bodyL)){bc=c;bodyL=r.l}});
+  var R=-1e9;block.forEach(function(r){R=Math.max(R,r.r)});
+  /* how far the lines of this column reach on the right (other paragraphs that start at the same place show it too) */
+  rows.forEach(function(q){if(q.ocr===ocr&&angD(q.a,r0.a)<0.5&&szOk(q)&&q.l>=bodyL-tl&&q.l<=bodyL+8*sz)R=Math.max(R,q.r)});
+  /* a line in capital letters only (a heading) next to an ordinary line: not the same paragraph */
+  var caps=function(r){var s=r.pcs.map(function(q){return q.str}).join(" ");return /[A-Z][^a-z]*[A-Z][^a-z]*[A-Z]/.test(s)&&!/[a-z]/.test(s)};
+  var starts=[0];
+  for(var i=1;i<block.length;i++){
+    var pr=block[i-1],r=block[i],brk=Math.abs(r.l-bodyL)>tl||caps(pr)!==caps(r),cont=/^[a-z]/.test(r.pcs[0].str);
+    /* a line that ends early although the next word would have fit there ends its paragraph (a line starting with a small letter goes on from the one above) */
+    if(!brk&&!cont&&R-pr.r>firstWordW(r)+0.6*sz)brk=true;
+    if(brk)starts.push(i);
+  }
+  starts.push(block.length);
+  var k=block.indexOf(r0),s=0,e=block.length;
+  for(var j=0;j<starts.length-1;j++)if(k>=starts[j]&&k<starts[j+1]){s=starts[j];e=starts[j+1]}
+  var rws=block.slice(s,e);if(rws.length<2)return null;
+  /* every line ends a sentence and the next one starts a new one: separate lines (a list), not one paragraph */
+  var rtxt=function(r){return r.pcs.map(function(q){return q.str}).join(" ").trim()};
+  if(rws.slice(1).every(function(r,i){return /[.!?:;]["')\]]?$/.test(rtxt(rws[i]))&&/^["'(\[]?[A-Z0-9]/.test(rtxt(r))}))return null;
+  /* something else on the same line farther along (a form, a table, two columns): not a paragraph */
+  if(rws.some(function(r){return rows.some(function(q){return q!==r&&angD(q.a,r.a)<0.5&&Math.abs(q.pp-r.pp)<0.3*sz})}))return null;
+  /* a line that was already changed on its own stays that way */
+  var used={};(ex||[]).forEach(function(o){used[o.pk]=1;(o.pks||[]).forEach(function(q){used[q]=1})});
+  if(rws.some(function(r){return r.pcs.some(function(q){return used[q.pk]})}))return null;
+  var PR=-1e9;rws.forEach(function(r){PR=Math.max(PR,r.r)});
+  var just=rws.length>=3&&rws.slice(0,-1).every(function(r){return PR-r.r<0.5*sz});
+  return{rows:rws,bodyL:rws.length>1?(Math.abs(rws[1].l-bodyL)<=tl?rws[1].l:bodyL):bodyL,R:Math.max(PR,R),just:just};
+}
+PE.paraFind=paraFind;PE.paraRows=paraRows;
+
+/* the changed-words item for a whole paragraph */
+function newPara(p,pcs,par,tap){
+  var rows=par.rows,r0=rows[0],ux=r0.ux,uy=r0.uy,vx=-uy,vy=ux,ocr=!!r0.ocr,n=rows.length;
+  var msz=0;if(ocr){var zs=rows.map(function(r){return r.sz}).sort(function(a,b){return a-b});msz=zs[Math.floor(zs.length/2)]}
+  var st=[],sk={},runs=[],txt="",lines=[],pks=[],ids=[],cc={},badc=[];
+  if(ocr)rows.forEach(function(r){r.pcs.forEach(function(q){cc[q.col]=(cc[q.col]||0)+q.str.length})});
+  var ocol=null;Object.keys(cc).forEach(function(c){if(!ocol||cc[c]>cc[ocol])ocol=c});
+  var sOf=function(pc){var z=ocr?msz:pc.sz,k=ocr?"o":[pc.fam,pc.b?1:0,pc.it?1:0,pc.col,Math.round(z*20)].join("|");
+    if(sk[k]==null){sk[k]=st.length;st.push({fam:pc.fam||"sans",b:!!pc.b,it:!!pc.it,col:ocr?ocol:pc.col,sz:z,ascR:pc.ascR,dscR:pc.dscR,gid:pc.ids&&pc.ids.length?pc.ids[0]:null,n:0})}return sk[k]};
+  var add=function(t,si){if(!t)return;txt+=t;st[si].n+=t.length;var L=runs[runs.length-1];if(L&&L[1]===si)L[0]+=t;else runs.push([t,si])};
+  rows.forEach(function(row,j){
+    var s=txt.length,lid=[],lpk=[],prev=null;
+    row.pcs.forEach(function(pc){
+      if(prev){var gap=(pc.bx*ux+pc.by*uy)-((prev.bx*ux+prev.by*uy)+prev.L);if(gap>0.15*pc.sz&&!/\s$/.test(txt)&&!/^\s/.test(pc.str))add(" ",sOf(prev))}
+      /* letters a PDF font can't be typed with are left out of the typing box (and named when it opens) */
+      var cs=cleanText(pc.str);cs.bad.forEach(function(c){if(badc.indexOf(c)<0)badc.push(c)});
+      add(cs.s,sOf(pc));lid=lid.concat(pc.ids||[]);pks.push(pc.pk);lpk.push(pc.pk);prev=pc});
+    ids=ids.concat(lid);var ln={s:s,e:txt.length,ids:lid,pks:lpk};lines.push(ln);
+    if(j<n-1){
+      /* a word split at the end of a line ("individu-" + "ally") becomes one word again */
+      var nx=rows[j+1].pcs[0].str,m=/([A-Za-z]+)-$/.exec(txt);
+      if(m&&/^[a-z]/.test(nx)&&KEEPH.indexOf(m[1].toLowerCase())<0){txt=txt.slice(0,-1);var L=runs[runs.length-1];L[0]=L[0].slice(0,-1);st[L[1]].n--;if(!L[0])runs.pop();ln.e=txt.length;ln.hy=1}
+      else add(" ",sOf(prev));
+    }
+  });
+  var ms=0;st.forEach(function(x,i){if(x.n>st[ms].n)ms=i});var M=st[ms];
+  var minL=1e9,R=par.R||-1e9;rows.forEach(function(r){minL=Math.min(minL,r.l);R=Math.max(R,r.r)});
+  var T=0,B=0;st.forEach(function(x){T=Math.max(T,x.ascR*x.sz);B=Math.max(B,x.dscR*x.sz)});
+  var pp0=r0.pp,ppN=rows[n-1].pp,lead=(ppN-pp0)/(n-1);
+  /* how much lower the paragraph may reach: down to the next words under it, or near the bottom of the page */
+  var G=geo[p.src+":"+p.i],lim=1e9,mine={};pks.forEach(function(k){mine[k]=1});
+  pcs.forEach(function(q){if(mine[q.pk]||angD(q.a,r0.a)>=(q.ocr?2:0.5))return;var al=q.bx*ux+q.by*uy,pp=-q.bx*uy+q.by*ux;
+    if(al>R+0.5*M.sz||al+q.L<minL-0.5*M.sz||pp<=ppN+0.3*M.sz)return;var top=pp-q.ascR*q.sz;if(top<lim)lim=top});
+  var edge=-1e9;if(G)[[0,0],[G.W0,0],[0,G.H0],[G.W0,G.H0]].forEach(function(c){edge=Math.max(edge,-c[0]*uy+c[1]*ux)});
+  var room=Math.max(0,Math.min(lim-0.2*M.sz,edge-24)-B-ppN);
+  var o={id:uid("o"),pg:p.id,t:"words",para:1,ids:ids,pk:tap.pk,pks:pks,tapPk:tap.pk,lines:lines,st:st,ms:ms,runs:runs,oruns:JSON.parse(JSON.stringify(runs)),orig:txt,s:txt,
+    fs:M.sz,fs0:M.sz,col:ocr?M.col:M.col,col0:M.col,fam:M.fam,fam0:M.fam,b:M.b,it:M.it,ascR:M.ascR,dscR:M.dscR,a:r0.a,
+    bx:r0.l*ux+pp0*vx,by:r0.l*uy+pp0*vy,L:r0.r-r0.l,
+    W:R-minL,ind:r0.l-minL,bodyL:Math.max(0,par.bodyL-minL),lead:lead,nl:n,just:!!par.just,T:T,B:B,h0:ppN-pp0+T+B,
+    tlx:minL*ux+(pp0-T)*vx,tly:minL*uy+(pp0-T)*vy,room:room,mask:null,badc:badc};
+  if(ocr){o.ocr=true;var bg=null;rows.forEach(function(r){r.pcs.forEach(function(q){if(!bg&&q.bg)bg=q.bg})});o.mask=bg;ocrFit(o,rows,txt)}
+  paraBox(o);
+  return o;
+}
+PE.newPara=newPara;
+/* a scanned paragraph: the standard letters (Plain, Times or Typewriter) whose widths match the scan best, at the size that matches it,
+   so lines that are not changed keep their place and the changed ones look like the rest */
+function ocrFit(o,rows,txt){
+  var best=null;
+  ["sans","serif","mono"].forEach(function(f){
+    var tmp={ocr:true,fam:f,st:o.st.map(function(s){return{fam:f,b:s.b,it:s.it,col:s.col,sz:s.sz}}),ms:o.ms,col:o.col,col0:o.col0},m=measStd(tmp),rs=[];
+    o.lines.forEach(function(ln,j){if(ln.hy)return;var t=txt.slice(ln.s,ln.e).replace(/\s+$/,"");if(t.length<8)return;var w=m(t,o.ms,1);if(w>0)rs.push((rows[j].r-rows[j].l)/w)});
+    if(!rs.length)return;rs.sort(function(a,b){return a-b});var r=rs[Math.floor(rs.length/2)],e=Math.abs(Math.log(r))+(f==="mono"?0.06:0);
+    if(!best||e<best.e)best={f:f,r:r,e:e}});
+  if(!best)return;
+  o.fam=o.fam0=best.f;o.st.forEach(function(s){s.fam=best.f});o.szk=Math.max(0.8,Math.min(1.25,best.r));
+  /* every old line fits the width when measured this way */
+  var m2=measStd(o),mw=0;o.lines.forEach(function(ln,j){var t=txt.slice(ln.s,ln.e).replace(/\s+$/,"");mw=Math.max(mw,(j===0?o.ind:o.bodyL)+m2(t,o.ms,1))});
+  if(mw+0.5>o.W)o.W=mw+0.5;
+}
+
+/* the kind of letters of one part of the paragraph */
+function paraStyle(o,si){var s=o.st[si]||o.st[o.ms];return{fam:o.ocr?(o.fam||"sans"):s.fam,b:s.b,it:s.it,col:o.col!==o.col0?o.col:s.col,sz:s.sz*(o.ocr&&o.szk?o.szk:1)}}
+/* widths measured with the standard PDF fonts (the same ones used when a scanned page's paragraph is saved) */
+var mcv3=null;
+function measStd(o){
+  return function(t,si,kk){var s=paraStyle(o,si),sz=s.sz*kk;if(!t)return 0;
+    try{if(window.PDFLib&&PDFLib.StandardFontEmbedder){var nm=stdName(s),e=stdEmb[nm]||(stdEmb[nm]=PDFLib.StandardFontEmbedder.for(nm));return e.widthOfTextAtSize(t,sz)}}catch(x){}
+    mcv3=mcv3||document.createElement("canvas");var c=mcv3.getContext("2d");c.font=(s.it?"italic ":"")+(s.b?"bold ":"")+"100px "+famCss(s.fam);return c.measureText(t).width/100*sz};
+}
+/* splits the words into lines that fit. Lines are numbered from j0; each line has its parts (segs) with where they start (x) */
+function paraFlow(o,ch,j0,meas,kk,off){
+  var tk=[],i=0;off=off||0;
+  while(i<ch.length){var c=ch[i][0];
+    if(c==="\n"){tk.push({nl:1});i++;continue}
+    var sp=c===" ",j=i;while(j<ch.length&&ch[j][0]!=="\n"&&(ch[j][0]===" ")===sp)j++;
+    var parts=[],k=i;while(k<j){var si=ch[k][1],m=k,t="";while(m<j&&ch[m][1]===si){t+=ch[m][0];m++}parts.push({t:t,si:si,w:meas(t,si,kk)});k=m}
+    var w=0;parts.forEach(function(x){w+=x.w});tk.push({sp:sp,parts:parts,w:w,n:j-i,i:i+off});i=j}
+  var lines=[],cur=null,jn=j0,pend=null;
+  var open=function(hard){cur={items:[],w:0,j:jn,av:o.W-(jn===0?o.ind:o.bodyL),hard:hard};lines.push(cur)};
+  var close=function(soft){while(cur.items.length&&cur.items[cur.items.length-1].sp&&cur.items.length>1){var x=cur.items.pop();cur.w-=x.w}cur.soft=soft;jn++;cur=null};
+  open(j0===0);
+  tk.forEach(function(t){
+    if(t.nl){close(false);open(true);pend=null;return}
+    if(t.sp){if(cur.items.length)pend=t;else if(cur.hard){cur.items.push(t);cur.w+=t.w}return}
+    var spw=pend?pend.w:0;
+    if(cur.items.length&&cur.w+spw+t.w>cur.av+0.01){close(true);open(false);pend=null;spw=0}
+    if(!cur.items.length&&t.w>cur.av+0.01){
+      /* a word longer than the whole line is broken where it has to be */
+      var acc=null;t.parts.forEach(function(pt){Array.from(pt.t).forEach(function(c){var cw=meas(c,pt.si,kk);
+        if(acc&&acc.w+cw>cur.av+0.01){cur.items.push(acc);cur.w+=acc.w;close(true);open(false);acc=null}
+        if(!acc)acc={sp:false,parts:[],w:0};var L=acc.parts[acc.parts.length-1];if(L&&L.si===pt.si){L.t+=c;L.w+=cw}else acc.parts.push({t:c,si:pt.si,w:cw});acc.w+=cw})});
+      if(acc){cur.items.push(acc);cur.w+=acc.w}return}
+    if(pend){cur.items.push(pend);cur.w+=pend.w;pend=null}
+    if(cur.i0==null)cur.i0=t.i;
+    cur.items.push(t);cur.w+=t.w;
+  });
+  close(false);
+  lines.forEach(function(L){
+    var nsp=0;L.items.forEach(function(t,i){if(t.sp&&i>0)nsp+=t.n});
+    L.sp=o.just&&L.soft&&nsp?Math.max(0,(L.av-L.w)/nsp):0;
+    var x=0;L.segs=[];
+    L.items.forEach(function(t,i){var inner=t.sp&&i>0;t.parts.forEach(function(pt){L.segs.push({t:pt.t,si:pt.si,x:x,w:pt.w,sp:inner});x+=pt.w+(inner?L.sp*Array.from(pt.t).length:0)})});
+  });
+  return lines;
+}
+/* lays the paragraph out; if it needs more room than it has, the letters are made smaller (down to 60%) until it fits */
+function paraLay(o,meas,kTop,ch,oc){
+  ch=ch||paraChars(o.runs);kTop=kTop||0;
+  var k0=o.fs/o.fs0,maxD=(o.nl-1)*o.lead+(o.room||0),last=function(L){return L.length?L[L.length-1].j:0},n=o.lines.length;
+  var off=kTop?o.lines[kTop].s:0,L=paraFlow(o,kTop?ch.slice(off):ch,kTop,meas,k0,off),ks=1;
+  /* lines at the bottom that come out exactly as before (the same words starting the same line) are left as they are */
+  if(oc&&Math.abs(k0-1)<0.001){
+    var sfx=0;while(sfx<ch.length&&sfx<oc.length&&ch[ch.length-1-sfx][0]===oc[oc.length-1-sfx][0]&&ch[ch.length-1-sfx][1]===oc[oc.length-1-sfx][1])sfx++;
+    for(var q=0;q<L.length;q++){var ln=L[q],j=ln.j;if(j<1||j>=n||ln.i0==null)continue;var rest=oc.length-o.lines[j].s;if(rest>sfx)continue;
+      if(ln.i0===ch.length-rest){var kb=j;return{lines:L.filter(function(x){return x.j<kb}),kk:1,ks:1,kTop:kTop,kBot:kb}}}
+  }
+  if(last(L)*o.lead*k0>maxD+0.01){kTop=0;L=paraFlow(o,ch,0,meas,k0);
+    /* letters made bigger on purpose (A+) stay that big */
+    while(k0<=1.001&&last(L)*o.lead*k0*ks>maxD+0.01&&ks>0.61){ks=Math.max(0.6,ks*0.96);L=paraFlow(o,ch,0,meas,k0*ks)}}
+  return{lines:L,kk:k0*ks,ks:ks,kTop:kTop,kBot:n};
+}
+/* how many lines at the top are exactly as they were */
+function paraTop(o,nc,oc){var n=o.lines.length,kTop=0;for(var j=0;j<n-1;j++){var e=o.lines[j+1].s,ok=nc.length>=e;for(var i=0;ok&&i<e;i++)if(!oc[i]||oc[i][0]!==nc[i][0]||oc[i][1]!==nc[i][1])ok=false;if(!ok)break;kTop=j+1}return kTop}
+function paraSameLook(o){return o.fs===o.fs0&&o.col===o.col0&&(o.fam0==null||o.fam===o.fam0)}
+/* the layout used on the screen and on a scanned page (standard fonts), keeping lines that did not change */
+function paraLayS(o){var nc=paraChars(o.runs),oc=paraChars(o.oruns),same=paraSameLook(o)&&!!o.oruns;return paraLay(o,measStd(o),same?paraTop(o,nc,oc):0,nc,same?oc:null)}
+/* the part of the paragraph (from the top of the box) whose old words are covered: only the lines that changed */
+function paraBand(o,Ly){var n=o.lines.length,g=Math.max(0,o.lead-o.T-o.B),a=Ly.kTop||0,b=Math.min(Ly.kBot==null?n:Ly.kBot,n);
+  if(b<=a)return null;return{y0:a===0?0:Math.max(0,a*o.lead-g/2),y1:b>=n?o.h0:Math.min(o.h0,(b-1)*o.lead+o.T+o.B+g/2)}}
+PE.paraLay=function(o){return paraLayS(o)};
+/* the box around the paragraph on the screen (it grows downward when the text needs more lines) */
+function paraBox(o){
+  var Ly=paraLayS(o),n=Ly.lines.length?Ly.lines[Ly.lines.length-1].j:0,r=o.a*Math.PI/180,ux=Math.cos(r),uy=Math.sin(r),vx=-uy,vy=ux;
+  o.w=o.W;o.h=Math.max(o.h0,o.T+n*o.lead*Ly.kk+o.B*Ly.kk);
+  o.cx=o.tlx+ux*o.w/2+vx*o.h/2;o.cy=o.tly+uy*o.w/2+vy*o.h/2;
+}
+function paraHit(o,x,y,near){var r=o.a*Math.PI/180,c=Math.cos(r),s=Math.sin(r),dx=x-o.cx,dy=y-o.cy,lx=dx*c+dy*s,ly=-dx*s+dy*c,pd=(near||0)+2;return Math.abs(lx)<=o.w/2+pd&&Math.abs(ly)<=o.h/2+pd}
+
+/* what the paragraph looks like on the screen until the page picture with the change is ready (and always on a scanned page) */
+function paraInner(o){
+  var bg=o.mask||"#ffffff",Ly=paraLayS(o),bd=o.s?paraBand(o,Ly):{y0:0,y1:o.h0};
+  var h=bd?'<div class="wm" style="left:0;top:'+(bd.y0/o.h*100)+"%;width:"+(o.W/o.w*100)+"%;height:"+((bd.y1-bd.y0)/o.h*100)+"%;background:"+bg+(o.s?"":";outline:1px dashed #94a3b8")+'"></div>':"";
+  if(!o.s)return h;
+  h+='<svg viewBox="0 0 '+o.w+" "+o.h+'" preserveAspectRatio="none" style="position:absolute;left:0;top:0;overflow:visible">';
+  Ly.lines.forEach(function(L){var y=o.T+L.j*o.lead*Ly.kk,x0=L.j===0?o.ind:o.bodyL;
+    L.segs.forEach(function(sg){if(!sg.t.trim())return;var s=paraStyle(o,sg.si);
+      h+='<text x="'+(x0+sg.x)+'" y="'+y+'" font-family="'+esc(famCss(s.fam))+'" font-size="'+s.sz*Ly.kk+'" fill="'+s.col+'"'+(s.b?' font-weight="bold"':"")+(s.it?' font-style="italic"':"")+(sg.w>0?' textLength="'+sg.w+'" lengthAdjust="spacingAndGlyphs"':"")+' style="white-space:pre">'+esc(sg.t)+"</text>"})});
+  return h+"</svg>";
+}
+PE.paraInner=paraInner;
+
+/* ---------- typing in a paragraph ---------- */
+/* where the letters sit in a line of the browser's own fonts (top of the line to the base of the letters) */
+var CSSM={sans:[0.905,0.212],serif:[0.891,0.216],mono:[0.833,0.3]};
+function readRuns(d,o){
+  var out=[],add=function(t,si){if(!t)return;var L=out[out.length-1];if(L&&L[1]===si)L[0]+=t;else out.push([t,si])};
+  var walk=function(n,si){
+    if(n.nodeType===3){add(n.nodeValue,si);return}if(n.nodeType!==1)return;
+    if(n.nodeName==="BR"){add("\n",si);return}
+    var r=n.getAttribute("data-r"),s2=r!=null&&o.st[+r]?+r:si;
+    if(n!==d&&/^(DIV|P|LI)$/.test(n.nodeName)&&out.length&&!/\n$/.test(out[out.length-1][0]))add("\n",s2);
+    for(var c=n.firstChild;c;c=c.nextSibling)walk(c,s2)};
+  walk(d,o.ms);return out;
+}
+/* takes what is in the typing box into the item; returns the letters that can't go into a PDF */
+function grabEd(o,el){
+  if(!el)return[];
+  if(el.classList&&el.classList.contains("wpe")){var bad=[],rs=[];readRuns(el,o).forEach(function(r){var c=cleanText(r[0]);bad=bad.concat(c.bad);if(c.s)rs.push([c.s,r[1]])});o.runs=charsRuns(paraChars(rs));o.s=runsText(o.runs);return bad}
+  var c2=cleanText(el.value);o.s=c2.s;return c2.bad;
+}
+PE.grabEd=grabEd;
+function paraSame(o){return o.s===o.orig&&JSON.stringify(o.runs)===JSON.stringify(o.oruns)&&o.fs===o.fs0&&o.col===o.col0&&o.fam===(o.fam0||o.fam)}
+function mountPara(o,e,p){
+  var k0=o.fs/o.fs0,M=paraStyle(o,o.ms),F=M.sz*k0*Z,LHp=o.lead*k0*Z,cm=CSSM[M.fam]||CSSM.sans,base=(LHp-(cm[0]+cm[1])*F)/2+cm[0]*F,bg=o.mask||"#ffffff";
+  e.innerHTML='<div class="wm" style="left:0;top:0;width:'+(o.W/o.w*100)+"%;height:"+(o.h0/o.h*100)+"%;background:"+bg+'"></div>';
+  var d=document.createElement("div");d.className="wpe";
+  var po=false;try{d.contentEditable="plaintext-only";po=d.contentEditable==="plaintext-only"}catch(x){}if(!po)d.contentEditable="true";
+  d.spellcheck=true;d.setAttribute("role","textbox");d.setAttribute("aria-multiline","true");d.setAttribute("aria-label","Change this paragraph");
+  d.innerHTML=(o.runs||[]).map(function(r){var s=paraStyle(o,r[1]);return'<span data-r="'+r[1]+'" style="font-family:'+esc(famCss(s.fam))+";font-size:"+(s.sz*k0*Z)+"px;color:"+s.col+";font-weight:"+(s.b?"bold":"normal")+";font-style:"+(s.it?"italic":"normal")+'">'+esc(r[0])+"</span>"}).join("");
+  var ds=d.style;ds.left=o.bodyL*Z+"px";ds.top=(o.T*Z-base)+"px";ds.width=Math.max(20,(o.W-o.bodyL)*Z)+"px";ds.fontSize=F+"px";ds.lineHeight=LHp+"px";ds.fontFamily=famCss(M.fam);ds.color=M.col;
+  ds.textIndent=(o.ind-o.bodyL)*Z+"px";ds.background=bg;ds.textAlign=o.just?"justify":"left";ds.minHeight=LHp+"px";
+  d.oninput=function(){var rs=readRuns(d,o);o.runs=rs;o.s=runsText(rs)};
+  d.onkeydown=function(k){if(k.key==="Escape"){k.preventDefault();finishEdit()}else if(k.key==="Enter"&&!po){k.preventDefault();try{document.execCommand("insertLineBreak")}catch(x){}}k.stopPropagation()};
+  if(!po)d.addEventListener("paste",function(ev){var t=ev.clipboardData&&ev.clipboardData.getData("text/plain");if(t==null)return;ev.preventDefault();try{document.execCommand("insertText",false,t)}catch(x){}});
+  var cat=S.caretAt&&S.caretAt.pg===p.id?S.caretAt:null;S.caretAt=null;
+  var born=Date.now(),place=function(){
+    try{d.focus({preventScroll:true})}catch(x){}
+    var sel=window.getSelection&&window.getSelection();if(!sel)return;var r=null;
+    if(cat&&Date.now()-born<1500){var pe=pgEl(p.id),pr=pe&&pe.getBoundingClientRect(),cx=pr?pr.left+cat.X*Z:0,cy=pr?pr.top+cat.Y*Z:0;
+      try{if(document.caretRangeFromPoint)r=document.caretRangeFromPoint(cx,cy);else if(document.caretPositionFromPoint){var cp=document.caretPositionFromPoint(cx,cy);if(cp){r=document.createRange();r.setStart(cp.offsetNode,cp.offset);r.collapse(true)}}}catch(x){r=null}}
+    if(!r||!d.contains(r.startContainer)){r=document.createRange();r.selectNodeContents(d);r.collapse(false)}
+    try{sel.removeAllRanges();sel.addRange(r)}catch(x){}};
+  d.onblur=function(){setTimeout(function(){if(S.edit!==o.id||!d.isConnected||document.activeElement===d||$("otb").contains(document.activeElement))return;if(Date.now()-born<400){place();return}finishEdit()},120)};
+  e.appendChild(d);place();setTimeout(function(){document.activeElement!==d&&d.isConnected&&place()},30);
+  if(o.badc&&o.badc.length&&!paraBadShown[o.id]){paraBadShown[o.id]=1;toast("This paragraph has letters that can't be typed into a PDF here ("+o.badc.join(" ")+"). If you change the paragraph, they will be left out.",9000)}
+}
+var paraBadShown={};
+function finishPara(o,p){
+  var el=pagesEl.querySelector('.ob[data-oid="'+o.id+'"] .wpe'),bad=el?grabEd(o,el):[];
+  if(bad.length)toast("These letters can't go in the PDF and were left out: "+bad.join(" "),7000);
+  /* no spaces or empty lines at the very start or end */
+  var ch=paraChars(o.runs);while(ch.length&&/\s/.test(ch[0][0]))ch.shift();while(ch.length&&/\s/.test(ch[ch.length-1][0]))ch.pop();
+  o.runs=charsRuns(ch);o.s=runsText(o.runs);
+  if(paraSame(o)){S.objs=S.objs.filter(function(x){return x.id!==o.id});S.sel===o.id&&(S.sel=null)}
+  else{paraBox(o);if(o.ocr){var Ly=paraLay(o,measStd(o));if(Ly.ks<0.995)paraWarn(o.id,Ly.ks,o.s+"|"+o.fs)}}
+  commit();p&&redrawPage(p);showOtb();
+}
+var paraWarned={};
+function paraWarn(id,ks,sig){var k=id+"|"+sig;if(paraWarned[k])return;paraWarned[k]=1;toast("This paragraph needed more room than it had, so its letters were made a little smaller to fit ("+Math.round(ks*100)+"%). To keep them bigger, take out some words.",9000)}
+PE.paraWarn=paraWarn;
+
+/* Find and replace inside a paragraph: the new words take the kind of letters of the words they replace */
+function paraReplace(o,re,rep){
+  var ch=paraChars(o.runs),t=ch.map(function(c){return c[0]}).join(""),out=[],last=0;
+  t.replace(re,function(mt){var off=arguments[arguments.length-2];for(var i=last;i<off;i++)out.push(ch[i]);var si=(ch[off]||ch[off-1]||["",o.ms])[1];Array.from(rep).forEach(function(c){out.push([c,si])});last=off+mt.length;return mt});
+  for(var i=last;i<ch.length;i++)out.push(ch[i]);
+  o.runs=charsRuns(out);o.s=runsText(o.runs);paraBox(o);
+}
+PE.paraReplace=paraReplace;
+
+/* "Just this line": the paragraph is put back and only the tapped line opens */
+function paraOneLine(o){
+  var p=pageById(o.pg);if(!p)return;
+  var go=function(){
+    S.edit===o.id&&(S.edit=null);S.objs=S.objs.filter(function(x){return x.id!==o.id});S.sel=null;
+    var G=geo[p.src+":"+p.i],pc=G&&G.wp?G.wp.filter(function(x){return x.pk===o.tapPk})[0]:null;
+    commit();if(!pc){redrawPage(p);showOtb();return}
+    var w=newWords(p,pc);S.objs.push(w);if(!w.ocr)w.mask=o.mask||wSample(p,w);startEdit(w);
+  };
+  var el=pagesEl.querySelector('.ob[data-oid="'+o.id+'"] .wpe');if(el){var rs=readRuns(el,o);o.runs=rs;o.s=runsText(rs)}
+  if(o.s.replace(/\s+$/,"")===o.orig&&o.fs===o.fs0&&o.col===o.col0){go();return}
+  ask("<h2>Change just one line?</h2><p>What you changed in this paragraph will be undone, and only the line you tapped opens.</p>",[{k:"",label:"Cancel"},{k:"one",label:"Just this line",pri:true}]).then(function(r){if(r==="one")go()});
+}
+PE.paraOneLine=paraOneLine;
+
+/* ---------- saving a typed paragraph (inside the PDF, in its own fonts) ---------- */
+function paraEdit(o,C){
+  var byId=C.byId,lines=o.lines.map(function(l){return(l.ids||[]).map(function(id){return byId[id]})});
+  if(!lines.length||lines.some(function(l){return!l.length||l.some(function(x){return!x})})){C.info.lost++;return}
+  var g00=lines[0][0],T0=g00.trm,sc0=Math.hypot(T0[0],T0[1])||1,ux=T0[0]/sc0,uy=T0[1]/sc0,vx=-uy,vy=ux;
+  if(T0[2]*vx+T0[3]*vy<0){vx=uy;vy=-ux}
+  var O=g00.o,al=function(P){return(P[0]-O[0])*ux+(P[1]-O[1])*uy},up=function(P){return(P[0]-O[0])*vx+(P[1]-O[1])*vy};
+  var n=lines.length,lead=n>1?-up(lines[n-1][0].o)/(n-1):o.lead;if(!(lead>0))lead=o.lead;
+  var minA=1e9;lines.forEach(function(l){minA=Math.min(minA,al(l[0].o))});
+  var nc=paraChars(o.runs),oc=paraChars(o.oruns),need={};
+  nc.forEach(function(c){if(c[0]!=="\n")need[c[1]]=(need[c[1]]||"")+c[0]});
+  /* the PDF's own font is used when it has every letter; otherwise the whole paragraph changes to the closest standard font so it looks even */
+  var F={},std=false;
+  o.st.forEach(function(s,si){var g=s.gid!=null?byId[s.gid]:null;F[si]=g||g00});
+  Object.keys(need).forEach(function(si){var g=F[si];if(std)return;if(!g.fref||!lineGlyphs(g.f,need[si]))std=true});
+  if(std)C.info.std++;
+  /* lines at the top that stay exactly the same are left as they are */
+  var keepOk=!std&&o.fs===o.fs0&&o.col===o.col0,kTop=keepOk?paraTop(o,nc,oc):0;
+  var meas=function(t,si,kk){var g=F[si],fs=g.fs||1,tc=g.tc/fs,tw=g.tw/fs,sc=Math.hypot(g.trm[0],g.trm[1])||1,gl=std?stdGlyphs(stdName(paraStyle(o,si)),t):lineGlyphs(g.f,t);if(!gl)return 0;var w=0;gl.forEach(function(c){w+=c.gap?c.w/1000:c.w/1000+tc+(c.sp?tw:0)});return w*sc*kk};
+  var LO={W:o.W,ind:o.ind,bodyL:o.bodyL,just:o.just,fs:o.fs,fs0:o.fs0,nl:n,lead:lead,room:o.room,lines:o.lines,runs:o.runs};
+  var Ly=paraLay(LO,meas,kTop,nc,keepOk?oc:null),kk=Ly.kk;kTop=Ly.kTop;var kBot=Math.min(n,Ly.kBot==null?n:Ly.kBot);
+  if(Ly.ks<0.995){C.info.para=C.info.para||{};C.info.para[o.id]=Ly.ks}
+  for(var j2=kTop;j2<kBot;j2++)lines[j2].forEach(function(x){C.rm.add(gid(x))});
+  var qs=[];lines.slice(kTop,kBot).forEach(function(l){l.forEach(function(x){qs.push(x.q)})});if(qs.length)C.masks.push({css:o.mask||"#ffffff",polys:qs,grow:0.8});
+  var drew=false;
+  Ly.lines.forEach(function(ln){
+    var x0=minA+(ln.j===0?o.ind:o.bodyL),dy=ln.j*lead*kk,P0=[O[0]+ux*x0-vx*dy,O[1]+uy*x0-vy*dy];
+    var groups=[],gp=null;ln.segs.forEach(function(sg){if(gp&&gp.si===sg.si)gp.segs.push(sg);else{gp={si:sg.si,x:sg.x,segs:[sg]};groups.push(gp)}});
+    groups.forEach(function(gp){
+      var g=F[gp.si],fs=g.fs||1,tc=g.tc/fs,tw=g.tw/fs,sc=Math.hypot(g.trm[0],g.trm[1])||1,txt="",fl=[];
+      gp.segs.forEach(function(sg){txt+=sg.t;Array.from(sg.t).forEach(function(){fl.push(!!sg.sp)})});
+      if(!txt.trim())return;
+      var tm=[g.trm[0]*kk,g.trm[1]*kk,g.trm[2]*kk,g.trm[3]*kk,P0[0]+ux*gp.x,P0[1]+uy*gp.x],gl,fname,asc,dsc;
+      if(std){var sn=stdName(paraStyle(o,gp.si));fname=C.stdFor(sn);gl=stdGlyphs(sn,txt);asc=0.75;dsc=-0.22}
+      else{gl=lineGlyphs(g.f,txt);fname=C.fontFor(g.fref);asc=g.f.asc;dsc=g.f.desc}
+      if(!gl)return;
+      var ext=ln.sp>0?ln.sp/(sc*kk)*1000:0,x=0,parts=[],run="",kept=0;
+      gl.forEach(function(c,i){
+        var e2=fl[i]?ext:0;
+        if(c.gap){if(run){parts.push("<"+run+">");run=""}parts.push(fmtN(-(c.w+e2)));x+=(c.w+e2)/1000;return}
+        var adv=c.w/1000+tc+(c.sp?tw:0),hide=false;
+        if(C.bp.length){var q=[mpt(tm,x,dsc),mpt(tm,x+c.w/1000,dsc),mpt(tm,x+c.w/1000,asc),mpt(tm,x,asc)];hide=glyphUnder({q:q},C.bp)}
+        if(hide){if(run){parts.push("<"+run+">");run=""}parts.push(fmtN(-adv*1000));C.info.gone++}else{run+=c.h;kept++}
+        x+=adv;if(e2){if(run){parts.push("<"+run+">");run=""}parts.push(fmtN(-e2));x+=e2/1000}
+      });
+      if(run)parts.push("<"+run+">");if(!kept)return;
+      var col=o.col===o.col0?g.col:hexRgb(o.col);
+      C.texts.push("BT /"+fname+" 1 Tf "+fmtN(tc)+" Tc "+fmtN(tw)+" Tw 100 Tz 0 Ts 0 Tr "+col.map(fmtN).join(" ")+" rg "+tm.map(fmtN).join(" ")+" Tm ["+parts.join(" ")+"] TJ ET");drew=true;
+    });
+  });
+  if(drew||kTop<kBot)C.info.words++;
+}
+
+/* ---------- a paragraph on a scanned page: the old words covered with the paper's colour, the new ones typed on top ---------- */
+async function drawOcrPara(P,out,pg,o,g,cache){
+  var deg=P.degrees(((g.R-o.a)%360+360)%360),U=function(lx,ly){var v=rot(o.a,lx-o.w/2,ly-o.h/2);return g.vp0.convertToPdfPoint(o.cx+v[0],o.cy+v[1])};
+  /* only the lines that changed are covered and typed again; the others stay as they are on the scan */
+  var Ly=paraLayS(o),bd=o.s?paraBand(o,Ly):{y0:0,y1:o.h0};
+  if(bd){var q=U(0,bd.y1);pg.drawRectangle({x:q[0],y:q[1],width:o.W,height:bd.y1-bd.y0,rotate:deg,borderWidth:0,color:rgbOf(P,o.mask||"#ffffff")})}
+  if(!o.s)return;
+  for(var li=0;li<Ly.lines.length;li++){var L=Ly.lines[li],y=o.T+L.j*o.lead*Ly.kk,x0=L.j===0?o.ind:o.bodyL,groups=[],gp=null,jst=L.sp>0;
+    /* parts of one kind of letters go together; on a stretched (justified) line each word is placed by itself */
+    L.segs.forEach(function(sg){if(jst&&!sg.t.trim()){gp=null;return}if(gp&&gp.si===sg.si)gp.t+=sg.t;else{gp={si:sg.si,x:sg.x,t:sg.t};groups.push(gp)}});
+    for(var gi=0;gi<groups.length;gi++){var G2=groups[gi],t=G2.t.replace(/\s+$/,"");if(!t.trim())continue;var s=paraStyle(o,G2.si),nm=STDF[s.fam||"sans"][(s.b?1:0)+(s.it?2:0)],f=cache["sf:"+nm]||(cache["sf:"+nm]=await out.embedFont(P.StandardFonts[nm])),q2=U(x0+G2.x,y);
+      pg.drawText(t,{x:q2[0],y:q2[1],size:s.sz*Ly.kk,font:f,color:rgbOf(P,s.col),rotate:deg})}
+  }
 }
 
 /* ---------- undo / redo ---------- */
@@ -1972,6 +2394,7 @@ async function buildPdf(opt){
   }
   if(formDocs.length)await rebuildForm(P,out,formDocs,warn);
   if(info.lost)warn.push(info.lost===1?"One changed line couldn't be found in the file, so it was left as it was.":info.lost+" changed lines couldn't be found in the file, so they were left as they were.");
+  if(info.para&&Object.keys(info.para).length)warn.push(Object.keys(info.para).length===1?"A changed paragraph needed more room than it had, so its letters were made a little smaller to fit.":"Some changed paragraphs needed more room than they had, so their letters were made a little smaller to fit.");
   if(info.std)warn.push("The PDF's own font didn't have every letter for "+(info.std===1?"one changed line":info.std+" changed lines")+", so a standard font was used there.");
   if(info.flat.length){var fl=info.flat.map(function(p){return list.indexOf(p)+1}).filter(function(n){return n>0});warn.push("A black-out box was over a picture on page"+(fl.length>1?"s ":" ")+fl.join(", ")+", so "+(fl.length>1?"those pages were":"that page was")+" saved as a picture to black it out for good.")}
   if(opt.shrink){$("busyT").textContent="Making the file smaller...";info.shrink=await shrinkDoc(P,out);$("busyT").textContent="Saving..."}
@@ -2056,7 +2479,7 @@ $("bZoomIn").onclick=function(){S.zoom=Math.min(4,S.zoom*1.25);layout()};
 $("bZoomOut").onclick=function(){S.zoom=Math.max(0.4,S.zoom/1.25);layout()};
 document.addEventListener("keydown",function(e){
   if(!$("sheet").hidden)return;
-  var tag=(document.activeElement&&document.activeElement.tagName)||"",typing=/INPUT|TEXTAREA|SELECT/.test(tag),k=String(e.key||"").toLowerCase();
+  var tag=(document.activeElement&&document.activeElement.tagName)||"",typing=/INPUT|TEXTAREA|SELECT/.test(tag)||!!(document.activeElement&&document.activeElement.isContentEditable),k=String(e.key||"").toLowerCase();
   if((e.ctrlKey||e.metaKey)&&!typing&&k==="z"){e.preventDefault();e.shiftKey?redo():undo();return}
   if((e.ctrlKey||e.metaKey)&&!typing&&k==="y"){e.preventDefault();redo();return}
   if(typing)return;
