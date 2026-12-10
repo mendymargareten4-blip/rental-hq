@@ -26,7 +26,7 @@ input,select,textarea{font:inherit}
 .tool:hover{background:#1e293b}
 .hint{position:fixed;left:0;right:0;z-index:15;pointer-events:none;padding:6px 12px;background:rgba(12,74,110,.95);color:#e0f2fe;font-size:14px;box-shadow:0 4px 12px rgba(0,0,0,.35)}
 .hint[hidden]{display:none}
-#scroll{flex:1 1 auto;overflow:auto;position:relative;background:#1f2937;-webkit-overflow-scrolling:touch}
+#scroll{flex:1 1 auto;overflow:auto;position:relative;background:#1f2937;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y}
 #pages{display:flex;flex-direction:column;align-items:flex-start;gap:18px;padding:18px 10px 90px;width:max-content;min-width:100%;box-sizing:border-box}
 .pg{position:relative;background:#fff;box-shadow:0 4px 18px rgba(0,0,0,.45);flex:0 0 auto;margin:0 auto}
 .pg canvas.r{position:absolute;inset:0;width:100%;height:100%;display:block}
@@ -692,7 +692,7 @@ PE.place=function(pageIndex,X,Y,t,extra){var p=S.pages[pageIndex],o=place(p,X,Y,
 function ptIn(el,ev){var r=el.getBoundingClientRect();return[(ev.clientX-r.left)/Z,(ev.clientY-r.top)/Z]}
 var drag=null;
 pagesEl.addEventListener("pointerdown",function(ev){
-  if(ev.button>0)return;
+  if(ev.button>0||pinch)return;
   var pe=ev.target.closest(".pg");if(!pe)return;var p=pageById(pe.getAttribute("data-id"));if(!p)return;
   if(((ev.target.tagName==="TEXTAREA"||ev.target.tagName==="INPUT")&&ev.target.closest(".ob"))||ev.target.closest(".wpe"))return;
   if(ev.target.closest(".fld")&&S.tool==="select")return;
@@ -738,6 +738,40 @@ scrollEl.addEventListener("pointerdown",function(ev){if(ev.button>0||ev.target.c
 pagesEl.addEventListener("click",function(){if(!S.edit)return;var ta=pagesEl.querySelector('.ob[data-oid="'+S.edit+'"] textarea,.ob[data-oid="'+S.edit+'"] input.wi,.ob[data-oid="'+S.edit+'"] .wpe');if(ta&&document.activeElement!==ta){try{ta.focus({preventScroll:true})}catch(x){}}});
 pagesEl.addEventListener("dblclick",function(ev){var e=ev.target.closest(".ob");if(!e)return;var o=objById(e.getAttribute("data-oid"));o&&(o.t==="text"||o.t==="words")&&S.edit!==o.id&&startEdit(o)});
 
+/* ---------- two fingers on a phone or tablet zoom the pages in and out, like Smaller / Bigger (build 2026-12-10c) ---------- */
+/* the pages are stretched while the fingers move, then drawn sharp when they lift; the spot between the fingers stays under them */
+var pinch=null,pinchRaf=0;
+function pinchMid(t){return[(t[0].clientX+t[1].clientX)/2,(t[0].clientY+t[1].clientY)/2]}
+function pinchDist(t){return Math.max(1,Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY))}
+function pinchStart(t){
+  if(!S.pages.length)return;
+  var m=pinchMid(t),pr=pagesEl.getBoundingClientRect(),hit=document.elementFromPoint(m[0],m[1]),pe=hit&&hit.closest?hit.closest(".pg"):null;
+  if(!pe){var best=1e9;pagesEl.querySelectorAll(".pg").forEach(function(el){var b=el.getBoundingClientRect(),d=m[1]<b.top?b.top-m[1]:m[1]>b.bottom?m[1]-b.bottom:0;if(d<best){best=d;pe=el}})}
+  if(!pe)return;
+  /* the first finger was about to put something down or move a box: it doesn't, now that this is a zoom */
+  tap=null;if(drag){var o=drag.o;if(drag.moved){o.cx=drag.cx;o.cy=drag.cy;o.w=drag.w;o.h=drag.h;posObj(drag.el,o,drag.p)}drag=null}
+  var b=pe.getBoundingClientRect();
+  pinch={d0:pinchDist(t),z0:S.zoom,m0:m,m:m,k:1,pe:pe,fx:(m[0]-b.left)/b.width,fy:(m[1]-b.top)/b.height};
+  pagesEl.style.transformOrigin=(m[0]-pr.left)+"px "+(m[1]-pr.top)+"px";pagesEl.style.willChange="transform";
+}
+function pinchShow(){pinchRaf=0;if(!pinch)return;pagesEl.style.transform="translate("+(pinch.m[0]-pinch.m0[0])+"px,"+(pinch.m[1]-pinch.m0[1])+"px) scale("+pinch.k+")"}
+function pinchEnd(){
+  var q=pinch;pinch=null;if(!q)return;if(pinchRaf)cancelAnimationFrame(pinchRaf);pinchRaf=0;
+  pagesEl.style.transform="";pagesEl.style.transformOrigin="";pagesEl.style.willChange="";
+  var nz=Math.min(4,Math.max(0.4,q.z0*q.k));if(Math.abs(nz-S.zoom)<0.002)return;
+  S.zoom=nz;layout();
+  if(!q.pe.isConnected)return;
+  var b=q.pe.getBoundingClientRect();
+  scrollEl.scrollLeft+=b.left+q.fx*b.width-q.m[0];scrollEl.scrollTop+=b.top+q.fy*b.height-q.m[1];
+  renderNear();
+}
+scrollEl.addEventListener("touchstart",function(ev){if(ev.touches.length>=2&&!pinch)pinchStart(ev.touches)},{passive:true});
+scrollEl.addEventListener("touchmove",function(ev){if(!pinch||ev.touches.length<2)return;if(ev.cancelable)ev.preventDefault();var t=ev.touches;pinch.m=pinchMid(t);pinch.k=Math.min(4/pinch.z0,Math.max(0.4/pinch.z0,pinchDist(t)/pinch.d0));if(!pinchRaf)pinchRaf=requestAnimationFrame(pinchShow)},{passive:false});
+scrollEl.addEventListener("touchend",function(ev){if(pinch&&ev.touches.length<2)pinchEnd()});
+scrollEl.addEventListener("touchcancel",function(ev){if(pinch&&ev.touches.length<2)pinchEnd()});
+/* iPhone and iPad have their own page zoom, which would fight with this one */
+["gesturestart","gesturechange"].forEach(function(n){scrollEl.addEventListener(n,function(e){e.preventDefault()},{passive:false})});
+PE.pinch=function(){return pinch};
 function select(id){
   var old=S.sel;S.sel=id;
   [old,id].forEach(function(x){if(!x)return;var o=objById(x);if(!o)return;var p=pageById(o.pg);p&&redrawPage(p)});
