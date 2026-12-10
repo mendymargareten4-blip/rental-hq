@@ -1179,7 +1179,7 @@ function pvGet(p,sig){
   var pr=(async function(){
     var P=await lib("pdflib"),s=S.srcs[p.src],src=await srcDoc(s),pv=await P.PDFDocument.create(),cp=await pv.copyPages(src,[p.i]);pv.addPage(cp[0]);
     var info={lost:0,std:0,words:0,gone:0,annots:0,paths:0,removed:0,flat:[]};await pageEdits(P,pv,0,s,p,geo[k],objs,info,p.i);
-    if(info.para)objs.forEach(function(o){var ks=info.para[o.id];if(ks&&ks<0.995)setTimeout(function(){paraWarn(o.id,ks,o.s+"|"+o.fs)},0)});
+    if(info.para||info.over)objs.forEach(function(o){var ks=info.para&&info.para[o.id],ov=!!(info.over&&info.over[o.id]);if(ov||(ks&&ks<0.995))setTimeout(function(){paraWarn(o.id,ks||1,o.s+"|"+o.fs,ov)},0)});
     var b=await pv.save();return await openPdfjs(b);
   })();
   pvCache[k]={sig:sig,pr:pr};
@@ -1196,11 +1196,14 @@ PE.pvSoon=pvSoon;
 PE.pvSig=pvSig;PE.pvGet=pvGet;
 
 /* the lines of words on a page, read once and kept */
+/* each font of the PDF gets its own number, so words in two different fonts are never taken for one style
+   (a bold font whose name doesn't say "bold" is still a different font) */
+var FIDS=new WeakMap(),FIDN=0;function fontId(f){if(!f||typeof f!=="object")return 0;var n=FIDS.get(f);if(!n){n=++FIDN;FIDS.set(f,n)}return n}
 function wGeo(pc,G){
   var vp=G.vp0,B0=vp.convertToViewportPoint(pc.o[0],pc.o[1]),L=Math.max(pc.len,0.01),B1=vp.convertToViewportPoint(pc.o[0]+pc.ux*L,pc.o[1]+pc.uy*L),dx=B1[0]-B0[0],dy=B1[1]-B0[1],a=Math.atan2(dy,dx)*180/Math.PI;
   a=((a%360)+360)%360;[0,90,180,270,360].forEach(function(k){if(Math.abs(a-k)<0.05)a=k%360});
   var f=pc.f;
-  return{str:pc.str,ids:pc.ids,pk:pc.pk,sz:pc.sz,col:hex6(pc.col),fam:f.mono?"mono":f.serif?"serif":"sans",b:!!f.bold,it:!!f.ital,L:pc.len,ascR:f.asc,dscR:-f.desc,bx:B0[0],by:B0[1],a:a};
+  return{str:pc.str,ids:pc.ids,pk:pc.pk,sz:pc.sz,col:hex6(pc.col),fid:fontId(f),fam:f.mono?"mono":f.serif?"serif":"sans",b:!!f.bold,it:!!f.ital,L:pc.len,ascR:f.asc,dscR:-f.desc,bx:B0[0],by:B0[1],a:a};
 }
 async function srcDoc(s){var P=await lib("pdflib");if(!s.ld)s.ld=P.PDFDocument.load(s.bytes,{updateMetadata:false,ignoreEncryption:true});return await s.ld}
 function loadWords(p){
@@ -1333,7 +1336,7 @@ async function findFlow(){
   return await findRun(r.f,r.k==="rep"?r.r:null,r.m);
 }
 async function findRun(f,rep,mc){
-  var re=new RegExp(escRe(f),mc?"g":"gi"),n=0,pages=[],hits=new Set(),made=0,cleaned=rep==null?null:cleanText(rep);
+  var re=new RegExp(escRe(f),mc?"g":"gi"),n=0,found=0,pages=[],hits=new Set(),made=0,cleaned=rep==null?null:cleanText(rep);
   if(cleaned&&cleaned.bad.length)toast("These letters can't go in the PDF and were left out: "+cleaned.bad.join(" "),7000);
   busy(true,"Searching...");
   try{
@@ -1343,15 +1346,22 @@ async function findRun(f,rep,mc){
       pcs.forEach(function(pc){
         /* a line inside a changed paragraph: the paragraph's own text is searched (and changed) instead */
         var po=S.objs.filter(function(x){return x.t==="words"&&x.para&&x.pg===p.id&&x.pks.indexOf(pc.pk)>=0})[0];
-        if(po){if(seenP[po.id])return;seenP[po.id]=1;var pm=po.s.match(re);if(!pm)return;here+=pm.length;po.pks.forEach(function(k){hits.add(k)});if(rep!=null){paraReplace(po,re,cleaned.s);made++}return}
+        /* when replacing, a place that already says exactly the new words is left alone and not counted */
+        if(po){if(seenP[po.id])return;seenP[po.id]=1;var pm=po.s.match(re);if(!pm)return;found+=pm.length;
+          if(rep!=null){var k2=paraReplace(po,re,cleaned.s);if(!k2)return;here+=k2;made++}else here+=pm.length;
+          po.pks.forEach(function(k){hits.add(k)});return}
         var o=S.objs.filter(function(x){return x.t==="words"&&x.pg===p.id&&x.pk===pc.pk})[0],txt=o?o.s:pc.str,m=txt.match(re);if(!m)return;
-        here+=m.length;hits.add(pc.pk);
-        if(rep!=null){if(!o){o=newWords(p,pc);S.objs.push(o)}o.s=txt.replace(re,function(){return cleaned.s});wLayout(o);made++}
+        found+=m.length;
+        if(rep!=null){var dif=m.filter(function(x){return x!==cleaned.s}).length;if(!dif)return;
+          if(!o){o=newWords(p,pc);S.objs.push(o)}o.s=txt.replace(re,function(){return cleaned.s});wLayout(o);made++;here+=dif}
+        else here+=m.length;
+        hits.add(pc.pk);
       });
       if(here){n+=here;pages.push(i+1)}
     }
   }finally{busy(false)}
   var where=pages.length?(pages.length===1?" on page "+pages[0]:" on pages "+pages.slice(0,-1).join(", ")+" and "+pages[pages.length-1]):"";
+  if(!n&&found&&rep!=null){toast('"'+f+'" was found, but it already says "'+cleaned.s+'" there, so nothing was changed.',7000);return{n:0,found:found}}
   if(!n){toast('"'+f+'" wasn\'t found in the PDF\'s words.'+(S.pages.some(function(p){var G=geo[p.src+":"+p.i];return G&&!G.ocr&&(S.srcs[p.src].kind==="pic"||(G.wp&&!G.wp.length&&G.nimg))})?" Scanned pages that weren't read can't be searched.":""),7000);return{n:0}}
   if(rep!=null){S.hits=null;commit();layout();toast("Replaced "+n+" time"+(n===1?"":"s")+where+". Check them, then press Save.",7000);return{n:n,pages:pages}}
   S.hits=hits;if(S.tool!=="words")setTool("words");else wordsTool(true);
@@ -1916,9 +1926,26 @@ function paraChars(runs){var a=[];(runs||[]).forEach(function(r){Array.from(Stri
 function charsRuns(ch){var out=[];ch.forEach(function(c){var L=out[out.length-1];if(L&&L[1]===c[1])L[0]+=c[0];else out.push([c[0],c[1]])});return out}
 function runsText(runs){return(runs||[]).map(function(r){return r[0]}).join("")}
 
+/* line numbers down the margin (1, 2, 3 ... one under the other, lined up on one side): they belong to the page, not to the paragraphs next to them */
+function gutterSet(pcs){
+  if(pcs&&pcs.__gut)return pcs.__gut;
+  var gs=new Set(),c=(pcs||[]).filter(function(pc){return pc.L>0&&pc.sz>0&&/^\s*\d{1,4}\s*$/.test(pc.str||"")}),byA={};
+  c.forEach(function(pc){var k=Math.round(pc.a*2);(byA[k]=byA[k]||[]).push(pc)});
+  Object.keys(byA).forEach(function(k){var a=byA[k];if(a.length<4)return;var r=a[0].a*Math.PI/180,ux=Math.cos(r),uy=Math.sin(r);
+    var it=a.map(function(pc){var al=pc.bx*ux+pc.by*uy;return{pc:pc,l:al,r:al+pc.L,pp:-pc.bx*uy+pc.by*ux,n:parseInt(pc.str,10)}});
+    ["l","r"].forEach(function(side){
+      it.sort(function(x,y){return x[side]-y[side]});var grp=[];
+      var flush=function(){if(grp.length>=4){var g=grp.slice().sort(function(x,y){return x.pp-y.pp}),cnt={},best=0,bd=0;
+          for(var i=1;i<g.length;i++){var d=g[i].n-g[i-1].n;if(d>0&&d<=10){cnt[d]=(cnt[d]||0)+1;if(cnt[d]>best){best=cnt[d];bd=d}}}
+          if(bd&&best>=3&&best>=0.6*(g.length-1))g.forEach(function(x){gs.add(x.pc)})}grp=[]};
+      it.forEach(function(x){if(grp.length&&x[side]-grp[0][side]>1.5)flush();grp.push(x)});flush()});
+  });
+  try{Object.defineProperty(pcs,"__gut",{value:gs,configurable:true,enumerable:false})}catch(x){}
+  return gs;
+}
 /* the rows of words on a page: pieces side by side on one line joined into one row */
 function paraRows(pcs){
-  var groups=[];
+  var groups=[],gut=gutterSet(pcs);
   /* the longest lines first: their slant is the surest. On a scanned page a short line's slant is only a guess, so it may be off a little more */
   pcs.slice().sort(function(x,y){return(y.L||0)-(x.L||0)}).forEach(function(pc){if(!(pc.L>0&&pc.sz>0&&pc.str))return;var g=null;groups.forEach(function(G){if(!g&&angD(G.a,pc.a)<(pc.ocr?2:0.5))g=G});
     if(!g){var r=pc.a*Math.PI/180;g={a:pc.a,ux:Math.cos(r),uy:Math.sin(r),its:[]};groups.push(g)}g.its.push({pc:pc})});
@@ -1931,6 +1958,7 @@ function paraRows(pcs){
     bands.forEach(function(b){
       b.its.sort(function(x,y){return x.al-y.al});var row=null;
       b.its.forEach(function(x){var pc=x.pc,sz=pc.sz,gap=row?x.al-row.r:0;
+        if(gut.has(pc)){rows.push({a:G.a,ux:G.ux,uy:G.uy,l:x.al,r:x.al+pc.L,pp:x.pp,sz:sz,pcs:[pc],big:pc.str.length,ocr:!!pc.ocr,gut:1});row=null;return}
         if(row&&gap<=2*Math.max(row.sz,sz)&&gap>=-0.5*sz){row.pcs.push(pc);row.r=Math.max(row.r,x.al+pc.L);if(pc.str.length>row.big){row.big=pc.str.length;row.sz=sz;row.pp=x.pp}}
         else{row={a:G.a,ux:G.ux,uy:G.uy,l:x.al,r:x.al+pc.L,pp:x.pp,sz:sz,pcs:[pc],big:pc.str.length,ocr:!!pc.ocr};rows.push(row)}});
     });
@@ -1942,10 +1970,10 @@ function firstWordW(r){var pc=r.pcs[0],m=/^\S+/.exec(pc.str);return m?pc.L*m[0].
 
 /* the paragraph a line belongs to, or null when the line stands alone (a heading, a table row, a line by itself) */
 function paraFind(pcs,pc,ex){
-  var rows=paraRows(pcs),r0=null;rows.forEach(function(r){if(r.pcs.indexOf(pc)>=0)r0=r});if(!r0)return null;
+  var rows=paraRows(pcs),r0=null;rows.forEach(function(r){if(r.pcs.indexOf(pc)>=0)r0=r});if(!r0||r0.gut)return null;
   var sz=r0.sz,ocr=r0.ocr,tl=(ocr?1.2:0.6)*sz;
   var szOk=function(r){var q=r.sz/sz;return ocr?q>0.75&&q<1.34:q>0.92&&q<1.09};
-  var same=rows.filter(function(r){return r!==r0&&r.ocr===ocr&&angD(r.a,r0.a)<0.5&&szOk(r)});
+  var same=rows.filter(function(r){return r!==r0&&!r.gut&&r.ocr===ocr&&angD(r.a,r0.a)<0.5&&szOk(r)});
   var step=function(cur,dir,lead){
     var c=same.filter(function(r){var d=(r.pp-cur.pp)*dir;return d>0.9*sz&&d<=2.5*sz&&r.l<cur.r+sz&&r.r>cur.l-sz});
     if(!c.length)return null;
@@ -1963,20 +1991,26 @@ function paraFind(pcs,pc,ex){
     while(b.length>1&&b[b.length-1]!==r0&&(x=step(b[b.length-1],1,null))&&x.d<lead-tol)b.pop();
     while(b.length>1&&b[0]!==r0&&(x=step(b[0],-1,null))&&x.d<lead-tol)b.shift();
     return b};
-  var dn=step(r0,1,null),upx=step(r0,-1,null),block=[r0];
-  [dn,upx].forEach(function(s){if(!s)return;var b=grow(s.d);if(b.length>block.length)block=b});
+  /* the spacing to the line below and to the line above can each give a block of lines; both are tried all the way through,
+     and the one that gives the tapped line the bigger paragraph is used (so a paragraph's first and last lines open it too) */
+  var dn=step(r0,1,null),upx=step(r0,-1,null),best=null;
+  [dn,upx].forEach(function(s){if(!s)return;var res=finish(grow(s.d));if(res&&(!best||res.rows.length>best.rows.length))best=res});
+  return best;
+  function finish(block){
   if(block.length<2)return null;
   /* where most lines start; an indented line, or one sticking out to the left, starts a new paragraph */
   var bodyL=block[0].l,bc=-1;
   block.forEach(function(r){var c=0;block.forEach(function(q){if(Math.abs(q.l-r.l)<=tl)c++});if(c>bc||(c===bc&&r.l<bodyL)){bc=c;bodyL=r.l}});
   var R=-1e9;block.forEach(function(r){R=Math.max(R,r.r)});
   /* how far the lines of this column reach on the right (other paragraphs that start at the same place show it too) */
-  rows.forEach(function(q){if(q.ocr===ocr&&angD(q.a,r0.a)<0.5&&szOk(q)&&q.l>=bodyL-tl&&q.l<=bodyL+8*sz)R=Math.max(R,q.r)});
+  rows.forEach(function(q){if(!q.gut&&q.ocr===ocr&&angD(q.a,r0.a)<0.5&&szOk(q)&&q.l>=bodyL-tl&&q.l<=bodyL+8*sz)R=Math.max(R,q.r)});
   /* a line in capital letters only (a heading) next to an ordinary line: not the same paragraph */
   var caps=function(r){var s=r.pcs.map(function(q){return q.str}).join(" ");return /[A-Z][^a-z]*[A-Z][^a-z]*[A-Z]/.test(s)&&!/[a-z]/.test(s)};
+  /* a short line all in bold (a heading like "Maintenance Requests") next to a line with no bold: not the same paragraph either */
+  var hd=function(r){return r.pcs.some(function(q){return q.b})&&r.pcs.every(function(q){return q.b||!q.str.trim()})&&r.r-r.l<0.7*(R-bodyL)},nb=function(r){return!r.pcs.some(function(q){return q.b})};
   var starts=[0];
   for(var i=1;i<block.length;i++){
-    var pr=block[i-1],r=block[i],brk=Math.abs(r.l-bodyL)>tl||caps(pr)!==caps(r),cont=/^[a-z]/.test(r.pcs[0].str);
+    var pr=block[i-1],r=block[i],brk=Math.abs(r.l-bodyL)>tl||caps(pr)!==caps(r)||(hd(pr)&&nb(r))||(nb(pr)&&hd(r)),cont=/^[a-z]/.test(r.pcs[0].str);
     /* a line that ends early although the next word would have fit there ends its paragraph (a line starting with a small letter goes on from the one above) */
     if(!brk&&!cont&&R-pr.r>firstWordW(r)+0.6*sz)brk=true;
     if(brk)starts.push(i);
@@ -1988,14 +2022,18 @@ function paraFind(pcs,pc,ex){
   /* every line ends a sentence and the next one starts a new one: separate lines (a list), not one paragraph */
   var rtxt=function(r){return r.pcs.map(function(q){return q.str}).join(" ").trim()};
   if(rws.slice(1).every(function(r,i){return /[.!?:;]["')\]]?$/.test(rtxt(rws[i]))&&/^["'(\[]?[A-Z0-9]/.test(rtxt(r))}))return null;
-  /* something else on the same line farther along (a form, a table, two columns): not a paragraph */
-  if(rws.some(function(r){return rows.some(function(q){return q!==r&&angD(q.a,r.a)<0.5&&Math.abs(q.pp-r.pp)<0.3*sz})}))return null;
+  /* a line (not the last) that is one single word, like an email address or a phone number on a fill-in line: separate answers, not a paragraph
+     (a blank of ____ inside a paragraph, even with a word joined to it like "____that", is fine) */
+  if(rws.slice(0,-1).some(function(r){var t=rtxt(r);return!/\s/.test(t)&&!/_/.test(t)}))return null;
+  /* something else on the same line farther along (a form, a table, two columns): not a paragraph (line numbers in the margin don't count) */
+  if(rws.some(function(r){return rows.some(function(q){return q!==r&&!q.gut&&angD(q.a,r.a)<0.5&&Math.abs(q.pp-r.pp)<0.3*sz})}))return null;
   /* a line that was already changed on its own stays that way */
   var used={};(ex||[]).forEach(function(o){used[o.pk]=1;(o.pks||[]).forEach(function(q){used[q]=1})});
   if(rws.some(function(r){return r.pcs.some(function(q){return used[q.pk]})}))return null;
   var PR=-1e9;rws.forEach(function(r){PR=Math.max(PR,r.r)});
   var just=rws.length>=3&&rws.slice(0,-1).every(function(r){return PR-r.r<0.5*sz});
   return{rows:rws,bodyL:rws.length>1?(Math.abs(rws[1].l-bodyL)<=tl?rws[1].l:bodyL):bodyL,R:Math.max(PR,R),just:just};
+  }
 }
 PE.paraFind=paraFind;PE.paraRows=paraRows;
 
@@ -2006,7 +2044,7 @@ function newPara(p,pcs,par,tap){
   var st=[],sk={},runs=[],txt="",lines=[],pks=[],ids=[],cc={},badc=[];
   if(ocr)rows.forEach(function(r){r.pcs.forEach(function(q){cc[q.col]=(cc[q.col]||0)+q.str.length})});
   var ocol=null;Object.keys(cc).forEach(function(c){if(!ocol||cc[c]>cc[ocol])ocol=c});
-  var sOf=function(pc){var z=ocr?msz:pc.sz,k=ocr?"o":[pc.fam,pc.b?1:0,pc.it?1:0,pc.col,Math.round(z*20)].join("|");
+  var sOf=function(pc){var z=ocr?msz:pc.sz,k=ocr?"o":[pc.fam,pc.b?1:0,pc.it?1:0,pc.col,Math.round(z*20),pc.fid||0].join("|");
     if(sk[k]==null){sk[k]=st.length;st.push({fam:pc.fam||"sans",b:!!pc.b,it:!!pc.it,col:ocr?ocol:pc.col,sz:z,ascR:pc.ascR,dscR:pc.dscR,gid:pc.ids&&pc.ids.length?pc.ids[0]:null,n:0})}return sk[k]};
   var add=function(t,si){if(!t)return;txt+=t;st[si].n+=t.length;var L=runs[runs.length-1];if(L&&L[1]===si)L[0]+=t;else runs.push([t,si])};
   rows.forEach(function(row,j){
@@ -2020,7 +2058,10 @@ function newPara(p,pcs,par,tap){
     if(j<n-1){
       /* a word split at the end of a line ("individu-" + "ally") becomes one word again */
       var nx=rows[j+1].pcs[0].str,m=/([A-Za-z]+)-$/.exec(txt);
-      if(m&&/^[a-z]/.test(nx)&&KEEPH.indexOf(m[1].toLowerCase())<0){txt=txt.slice(0,-1);var L=runs[runs.length-1];L[0]=L[0].slice(0,-1);st[L[1]].n--;if(!L[0])runs.pop();ln.e=txt.length;ln.hy=1}
+      /* (not when the word already has a hyphen in it: "month-to-" + "month" stays "month-to-month") */
+      if(m&&/^[a-z]/.test(nx)&&KEEPH.indexOf(m[1].toLowerCase())<0&&txt.charAt(txt.length-m[0].length-1)!=="-"){txt=txt.slice(0,-1);var L=runs[runs.length-1];L[0]=L[0].slice(0,-1);st[L[1]].n--;if(!L[0])runs.pop();ln.e=txt.length;ln.hy=1}
+      /* a word that really has a hyphen ("Wilkes-" + "Barre", "self-" + "employed") is joined keeping the hyphen, with no space */
+      else if(/[A-Za-z0-9]-$/.test(txt)&&/^[A-Za-z0-9]/.test(nx)){}
       else add(" ",sOf(prev));
     }
   });
@@ -2029,8 +2070,8 @@ function newPara(p,pcs,par,tap){
   var T=0,B=0;st.forEach(function(x){T=Math.max(T,x.ascR*x.sz);B=Math.max(B,x.dscR*x.sz)});
   var pp0=r0.pp,ppN=rows[n-1].pp,lead=(ppN-pp0)/(n-1);
   /* how much lower the paragraph may reach: down to the next words under it, or near the bottom of the page */
-  var G=geo[p.src+":"+p.i],lim=1e9,mine={};pks.forEach(function(k){mine[k]=1});
-  pcs.forEach(function(q){if(mine[q.pk]||angD(q.a,r0.a)>=(q.ocr?2:0.5))return;var al=q.bx*ux+q.by*uy,pp=-q.bx*uy+q.by*ux;
+  var G=geo[p.src+":"+p.i],lim=1e9,mine={},gut=gutterSet(pcs);pks.forEach(function(k){mine[k]=1});
+  pcs.forEach(function(q){if(mine[q.pk]||gut.has(q)||angD(q.a,r0.a)>=(q.ocr?2:0.5))return;var al=q.bx*ux+q.by*uy,pp=-q.bx*uy+q.by*ux;
     if(al>R+0.5*M.sz||al+q.L<minL-0.5*M.sz||pp<=ppN+0.3*M.sz)return;var top=pp-q.ascR*q.sz;if(top<lim)lim=top});
   var edge=-1e9;if(G)[[0,0],[G.W0,0],[0,G.H0],[G.W0,G.H0]].forEach(function(c){edge=Math.max(edge,-c[0]*uy+c[1]*ux)});
   var room=Math.max(0,Math.min(lim-0.2*M.sz,edge-24)-B-ppN);
@@ -2072,25 +2113,38 @@ function measStd(o){
 /* splits the words into lines that fit. Lines are numbered from j0; each line has its parts (segs) with where they start (x) */
 function paraFlow(o,ch,j0,meas,kk,off){
   var tk=[],i=0;off=off||0;
+  var mk=function(a,b,sp){var parts=[],k=a;while(k<b){var si=ch[k][1],m=k,t="";while(m<b&&ch[m][1]===si){t+=ch[m][0];m++}parts.push({t:t,si:si,w:meas(t,si,kk)});k=m}
+    var w=0;parts.forEach(function(x){w+=x.w});tk.push({sp:sp,parts:parts,w:w,n:b-a,i:a+off})};
   while(i<ch.length){var c=ch[i][0];
     if(c==="\n"){tk.push({nl:1});i++;continue}
     var sp=c===" ",j=i;while(j<ch.length&&ch[j][0]!=="\n"&&(ch[j][0]===" ")===sp)j++;
-    var parts=[],k=i;while(k<j){var si=ch[k][1],m=k,t="";while(m<j&&ch[m][1]===si){t+=ch[m][0];m++}parts.push({t:t,si:si,w:meas(t,si,kk)});k=m}
-    var w=0;parts.forEach(function(x){w+=x.w});tk.push({sp:sp,parts:parts,w:w,n:j-i,i:i+off});i=j}
+    if(sp)mk(i,j,true);
+    else{/* a line may also break right after a hyphen inside a word ("Wilkes-" / "Barre"), the way the PDF itself did,
+         and where a blank (____) meets a word ("____that"), so a word typed onto a blank line moves down whole instead of being cut in two */
+      var a=i,AN=/[A-Za-z0-9]/;for(var h=i+1;h<j;h++){
+        if(h-1>i&&ch[h-1][0]==="-"&&AN.test(ch[h-2][0])&&AN.test(ch[h][0])){mk(a,h,false);a=h;continue}
+        var u0=ch[h-1][0]==="_",u1=ch[h][0]==="_";if(u0!==u1&&AN.test(u0?ch[h][0]:ch[h-1][0])){mk(a,h,false);a=h}}
+      mk(a,j,false)}
+    i=j}
+  /* a line is full a hair past its width (the PDF's own spacing is measured to within about a quarter of a percent).
+     Wb: the width the PDF itself wrapped its lines at, when its lines show it (lines are filled up to that; stretched lines still reach W) */
+  var tolK=o.Wb?1:1.0025,fits=function(w,av){return w<=av*tolK+0.01};
   var lines=[],cur=null,jn=j0,pend=null;
-  var open=function(hard){cur={items:[],w:0,j:jn,av:o.W-(jn===0?o.ind:o.bodyL),hard:hard};lines.push(cur)};
+  var open=function(hard){var id=jn===0?o.ind:o.bodyL;cur={items:[],w:0,j:jn,av:(o.Wb||o.W)-id,full:o.W-id,hard:hard};lines.push(cur)};
   var close=function(soft){while(cur.items.length&&cur.items[cur.items.length-1].sp&&cur.items.length>1){var x=cur.items.pop();cur.w-=x.w}cur.soft=soft;jn++;cur=null};
   open(j0===0);
   tk.forEach(function(t){
     if(t.nl){close(false);open(true);pend=null;return}
     if(t.sp){if(cur.items.length)pend=t;else if(cur.hard){cur.items.push(t);cur.w+=t.w}return}
     var spw=pend?pend.w:0;
-    if(cur.items.length&&cur.w+spw+t.w>cur.av+0.01){close(true);open(false);pend=null;spw=0}
-    if(!cur.items.length&&t.w>cur.av+0.01){
-      /* a word longer than the whole line is broken where it has to be */
-      var acc=null;t.parts.forEach(function(pt){Array.from(pt.t).forEach(function(c){var cw=meas(c,pt.si,kk);
-        if(acc&&acc.w+cw>cur.av+0.01){cur.items.push(acc);cur.w+=acc.w;close(true);open(false);acc=null}
-        if(!acc)acc={sp:false,parts:[],w:0};var L=acc.parts[acc.parts.length-1];if(L&&L.si===pt.si){L.t+=c;L.w+=cw}else acc.parts.push({t:c,si:pt.si,w:cw});acc.w+=cw})});
+    if(cur.items.length&&!fits(cur.w+spw+t.w,cur.av)){close(true);open(false);pend=null;spw=0}
+    if(!cur.items.length&&!fits(t.w,cur.av)){
+      /* a word longer than the whole line is broken where it has to be. Each line it goes onto remembers where its own letters start,
+         so a line holding the end of the broken word is never mistaken for an old line that can be left as it was */
+      var acc=null,ci=t.i;if(cur.i0==null)cur.i0=t.i;
+      t.parts.forEach(function(pt){Array.from(pt.t).forEach(function(c){var cw=meas(c,pt.si,kk);
+        if(acc&&!fits(acc.w+cw,cur.av)){cur.items.push(acc);cur.w+=acc.w;close(true);open(false);cur.i0=ci;acc=null}
+        if(!acc)acc={sp:false,parts:[],w:0};var L=acc.parts[acc.parts.length-1];if(L&&L.si===pt.si){L.t+=c;L.w+=cw}else acc.parts.push({t:c,si:pt.si,w:cw});acc.w+=cw;ci++})});
       if(acc){cur.items.push(acc);cur.w+=acc.w}return}
     if(pend){cur.items.push(pend);cur.w+=pend.w;pend=null}
     if(cur.i0==null)cur.i0=t.i;
@@ -2098,8 +2152,11 @@ function paraFlow(o,ch,j0,meas,kk,off){
   });
   close(false);
   lines.forEach(function(L){
-    var nsp=0;L.items.forEach(function(t,i){if(t.sp&&i>0)nsp+=t.n});
-    L.sp=o.just&&L.soft&&nsp?Math.max(0,(L.av-L.w)/nsp):0;
+    var nsp=0,spw=0;L.items.forEach(function(t,i){if(t.sp&&i>0){nsp+=t.n;spw+=t.w}});spw=nsp?spw/nsp:0;
+    /* a justified line is spread out to the right edge. A line a little too long for its space (the PDF's own lines can be: Word squeezes
+       the spaces of a line to fit one more word) gets its spaces made a little narrower, so it still ends at the right edge */
+    var gap=L.full-L.w;
+    L.sp=!nsp?0:(o.just&&L.soft&&gap>0)?gap/nsp:(gap<0?Math.max(gap/nsp,-0.5*spw):0);
     var x=0;L.segs=[];
     L.items.forEach(function(t,i){var inner=t.sp&&i>0;t.parts.forEach(function(pt){L.segs.push({t:pt.t,si:pt.si,x:x,w:pt.w,sp:inner});x+=pt.w+(inner?L.sp*Array.from(pt.t).length:0)})});
   });
@@ -2119,7 +2176,8 @@ function paraLay(o,meas,kTop,ch,oc){
   if(last(L)*o.lead*k0>maxD+0.01){kTop=0;L=paraFlow(o,ch,0,meas,k0);
     /* letters made bigger on purpose (A+) stay that big */
     while(k0<=1.001&&last(L)*o.lead*k0*ks>maxD+0.01&&ks>0.61){ks=Math.max(0.6,ks*0.96);L=paraFlow(o,ch,0,meas,k0*ks)}}
-  return{lines:L,kk:k0*ks,ks:ks,kTop:kTop,kBot:n};
+  /* over: even the smallest letters don't fit, so the last lines reach into what is below */
+  return{lines:L,kk:k0*ks,ks:ks,kTop:kTop,kBot:n,over:last(L)*o.lead*k0*ks>maxD+0.01};
 }
 /* how many lines at the top are exactly as they were */
 function paraTop(o,nc,oc){var n=o.lines.length,kTop=0;for(var j=0;j<n-1;j++){var e=o.lines[j+1].s,ok=nc.length>=e;for(var i=0;ok&&i<e;i++)if(!oc[i]||oc[i][0]!==nc[i][0]||oc[i][1]!==nc[i][1])ok=false;if(!ok)break;kTop=j+1}return kTop}
@@ -2204,19 +2262,23 @@ function finishPara(o,p){
   var ch=paraChars(o.runs);while(ch.length&&/\s/.test(ch[0][0]))ch.shift();while(ch.length&&/\s/.test(ch[ch.length-1][0]))ch.pop();
   o.runs=charsRuns(ch);o.s=runsText(o.runs);
   if(paraSame(o)){S.objs=S.objs.filter(function(x){return x.id!==o.id});S.sel===o.id&&(S.sel=null)}
-  else{paraBox(o);if(o.ocr){var Ly=paraLay(o,measStd(o));if(Ly.ks<0.995)paraWarn(o.id,Ly.ks,o.s+"|"+o.fs)}}
+  else{paraBox(o);if(o.ocr){var Ly=paraLay(o,measStd(o));if(Ly.ks<0.995||Ly.over)paraWarn(o.id,Ly.ks,o.s+"|"+o.fs,Ly.over)}}
   commit();p&&redrawPage(p);showOtb();
 }
 var paraWarned={};
-function paraWarn(id,ks,sig){var k=id+"|"+sig;if(paraWarned[k])return;paraWarned[k]=1;toast("This paragraph needed more room than it had, so its letters were made a little smaller to fit ("+Math.round(ks*100)+"%). To keep them bigger, take out some words.",9000)}
+function paraWarn(id,ks,sig,over){var k=id+"|"+sig+(over?"|o":"");if(paraWarned[k])return;paraWarned[k]=1;
+  if(over)toast("This paragraph doesn't fit in its space, even with smaller letters, so its end runs into the words below it. Take out some words.",12000);
+  else toast("This paragraph needed more room than it had, so its letters were made a little smaller to fit ("+Math.round(ks*100)+"%). To keep them bigger, take out some words.",9000)}
 PE.paraWarn=paraWarn;
 
 /* Find and replace inside a paragraph: the new words take the kind of letters of the words they replace */
+/* returns how many places really changed (a word replaced by exactly the same word is left alone) */
 function paraReplace(o,re,rep){
-  var ch=paraChars(o.runs),t=ch.map(function(c){return c[0]}).join(""),out=[],last=0;
-  t.replace(re,function(mt){var off=arguments[arguments.length-2];for(var i=last;i<off;i++)out.push(ch[i]);var si=(ch[off]||ch[off-1]||["",o.ms])[1];Array.from(rep).forEach(function(c){out.push([c,si])});last=off+mt.length;return mt});
+  var ch=paraChars(o.runs),t=ch.map(function(c){return c[0]}).join(""),out=[],last=0,n=0;
+  t.replace(re,function(mt){var off=arguments[arguments.length-2];if(mt===rep)return mt;n++;for(var i=last;i<off;i++)out.push(ch[i]);var si=(ch[off]||ch[off-1]||["",o.ms])[1];Array.from(rep).forEach(function(c){out.push([c,si])});last=off+mt.length;return mt});
+  if(!n)return 0;
   for(var i=last;i<ch.length;i++)out.push(ch[i]);
-  o.runs=charsRuns(out);o.s=runsText(o.runs);paraBox(o);
+  o.runs=charsRuns(out);o.s=runsText(o.runs);paraBox(o);return n;
 }
 PE.paraReplace=paraReplace;
 
@@ -2253,10 +2315,35 @@ function paraEdit(o,C){
   if(std)C.info.std++;
   /* lines at the top that stay exactly the same are left as they are */
   var keepOk=!std&&o.fs===o.fs0&&o.col===o.col0,kTop=keepOk?paraTop(o,nc,oc):0;
-  var meas=function(t,si,kk){var g=F[si],fs=g.fs||1,tc=g.tc/fs,tw=g.tw/fs,sc=Math.hypot(g.trm[0],g.trm[1])||1,gl=std?stdGlyphs(stdName(paraStyle(o,si)),t):lineGlyphs(g.f,t);if(!gl)return 0;var w=0;gl.forEach(function(c){w+=c.gap?c.w/1000:c.w/1000+tc+(c.sp?tw:0)});return w*sc*kk};
-  var LO={W:o.W,ind:o.ind,bodyL:o.bodyL,just:o.just,fs:o.fs,fs0:o.fs0,nl:n,lead:lead,room:o.room,lines:o.lines,runs:o.runs};
+  /* many PDFs (Word's among them) set letters a little closer than the font's own widths (kerning). How much closer is measured
+     from the paragraph's own letters, and the new lines are measured and written the same way, so unchanged lines break where they did */
+  var kf=1;if(!std){var sA=0,sO=0;lines.forEach(function(l){for(var i=0;i+1<l.length;i++){var x=l[i],y=l[i+1];if(x.inst!==y.inst||x.sk!==y.sk)continue;var own=al(x.e)-al(x.o),adv=al(y.o)-al(x.o);if(!(own>0)||Math.abs(adv-own)>0.25*own)continue;sA+=adv;sO+=own}});
+    if(sO>0){kf=sA/sO;if(!(kf>0.95&&kf<1.02)||Math.abs(kf-1)<0.001)kf=1}}
+  /* the spacing between letters and between words: what most of the paragraph's letters of that kind use
+     (not just the first letters, which may be a label like "b." that the PDF spreads out on purpose) */
+  var TC={},med=function(v,d){if(!v.length)return d;v=v.slice().sort(function(p,q){return p-q});return v[Math.floor(v.length/2)]};
+  o.st.forEach(function(s,si){var g=F[si],a=[],b=[];lines.forEach(function(l){l.forEach(function(x){if(x.fref===g.fref&&Math.abs((x.fs||0)-(g.fs||0))<0.01){a.push(x.tc||0);b.push(x.tw||0)}})});TC[si]={tc:med(a,g.tc||0),tw:med(b,g.tw||0)}});
+  var meas=function(t,si,kk){var g=F[si],fs=g.fs||1,tc=TC[si].tc/fs,tw=TC[si].tw/fs,sc=Math.hypot(g.trm[0],g.trm[1])||1,gl=std?stdGlyphs(stdName(paraStyle(o,si)),t):lineGlyphs(g.f,t);if(!gl)return 0;var w=0;gl.forEach(function(c){w+=c.gap?c.w/1000:c.w/1000+tc+(c.sp?tw:0)});return w*sc*kk*kf};
+  /* the width the PDF itself wrapped its lines at: each old line fits in it, and the first word of the line after it did not.
+     Some forms wrap well short of the right edge and then stretch the line; filling lines to that same width keeps the old line breaks */
+  var Wb=0,nat=[];
+  if(!std&&n>1){var lo=0,hi=1e9,mw=function(a,b){var w=0,i=a;while(i<b){var si=oc[i][1],t="";while(i<b&&oc[i][1]===si){t+=oc[i][0];i++}w+=meas(t,si,1)}return w};
+    o.lines.forEach(function(ln,j){var id=j===0?o.ind:o.bodyL,b=ln.e;while(b>ln.s&&/\s/.test(oc[b-1][0]))b--;var w=id+mw(ln.s,b);nat[j]=w;lo=Math.max(lo,w);
+      if(j<n-1&&!ln.hy){var nx=o.lines[j+1],d=nx.s;while(d<nx.e&&!/\s/.test(oc[d][0])){if(oc[d][0]==="-"&&d>nx.s&&d+1<nx.e&&/[A-Za-z0-9]/.test(oc[d-1][0])&&/[A-Za-z0-9]/.test(oc[d+1][0])){d++;break}
+          if(d>nx.s&&(oc[d-1][0]==="_")!==(oc[d][0]==="_")&&/[A-Za-z0-9]/.test(oc[d-1][0]==="_"?oc[d][0]:oc[d-1][0]))break;d++}
+        hi=Math.min(hi,w+mw(b,nx.s)+mw(nx.s,d))}});
+    /* a line filled past the right edge has its spaces squeezed when it is drawn (see paraFlow), so it still ends at the edge.
+       If the old lines measure far wider than they are drawn, the measuring is off, and the right edge is used as before */
+    if(hi<1e9&&hi>lo+0.3&&lo<=o.W*1.04)Wb=Math.max(lo,Math.min(lo+(hi-lo)/2,Math.max(o.W,lo)))}
+  /* a short paragraph whose lines (all but the last) reach the right edge only because the PDF spread their words out: the new lines are spread out too
+     (a line that just happens to be the longest one, in a paragraph with a ragged right side, is not) */
+  var just=o.just;
+  if(!just&&!std&&n>1){var ends=lines.slice(0,-1).map(function(l){var e=-1e9;l.forEach(function(x){e=Math.max(e,al(x.e))});return e-minA});
+    just=ends.every(function(e){return o.W-e<Math.max(0.3*o.fs0,1)})&&ends.some(function(e,j){return nat[j]!=null&&e-nat[j]>Math.max(1,0.25*o.fs0)})}
+  var LO={W:o.W,Wb:Wb||0,ind:o.ind,bodyL:o.bodyL,just:just,fs:o.fs,fs0:o.fs0,nl:n,lead:lead,room:o.room,lines:o.lines,runs:o.runs};
   var Ly=paraLay(LO,meas,kTop,nc,keepOk?oc:null),kk=Ly.kk;kTop=Ly.kTop;var kBot=Math.min(n,Ly.kBot==null?n:Ly.kBot);
   if(Ly.ks<0.995){C.info.para=C.info.para||{};C.info.para[o.id]=Ly.ks}
+  if(Ly.over){C.info.over=C.info.over||{};C.info.over[o.id]=1}
   for(var j2=kTop;j2<kBot;j2++)lines[j2].forEach(function(x){C.rm.add(gid(x))});
   var qs=[];lines.slice(kTop,kBot).forEach(function(l){l.forEach(function(x){qs.push(x.q)})});if(qs.length)C.masks.push({css:o.mask||"#ffffff",polys:qs,grow:0.8});
   var drew=false;
@@ -2264,14 +2351,14 @@ function paraEdit(o,C){
     var x0=minA+(ln.j===0?o.ind:o.bodyL),dy=ln.j*lead*kk,P0=[O[0]+ux*x0-vx*dy,O[1]+uy*x0-vy*dy];
     var groups=[],gp=null;ln.segs.forEach(function(sg){if(gp&&gp.si===sg.si)gp.segs.push(sg);else{gp={si:sg.si,x:sg.x,segs:[sg]};groups.push(gp)}});
     groups.forEach(function(gp){
-      var g=F[gp.si],fs=g.fs||1,tc=g.tc/fs,tw=g.tw/fs,sc=Math.hypot(g.trm[0],g.trm[1])||1,txt="",fl=[];
+      var g=F[gp.si],fs=g.fs||1,tc=TC[gp.si].tc/fs,tw=TC[gp.si].tw/fs,sc=Math.hypot(g.trm[0],g.trm[1])||1,txt="",fl=[];
       gp.segs.forEach(function(sg){txt+=sg.t;Array.from(sg.t).forEach(function(){fl.push(!!sg.sp)})});
       if(!txt.trim())return;
-      var tm=[g.trm[0]*kk,g.trm[1]*kk,g.trm[2]*kk,g.trm[3]*kk,P0[0]+ux*gp.x,P0[1]+uy*gp.x],gl,fname,asc,dsc;
+      var tm=[g.trm[0]*kk*kf,g.trm[1]*kk*kf,g.trm[2]*kk,g.trm[3]*kk,P0[0]+ux*gp.x,P0[1]+uy*gp.x],gl,fname,asc,dsc;
       if(std){var sn=stdName(paraStyle(o,gp.si));fname=C.stdFor(sn);gl=stdGlyphs(sn,txt);asc=0.75;dsc=-0.22}
       else{gl=lineGlyphs(g.f,txt);fname=C.fontFor(g.fref);asc=g.f.asc;dsc=g.f.desc}
       if(!gl)return;
-      var ext=ln.sp>0?ln.sp/(sc*kk)*1000:0,x=0,parts=[],run="",kept=0;
+      var ext=ln.sp>0?ln.sp/(sc*kk*kf)*1000:0,x=0,parts=[],run="",kept=0;
       gl.forEach(function(c,i){
         var e2=fl[i]?ext:0;
         if(c.gap){if(run){parts.push("<"+run+">");run=""}parts.push(fmtN(-(c.w+e2)));x+=(c.w+e2)/1000;return}
@@ -2394,7 +2481,8 @@ async function buildPdf(opt){
   }
   if(formDocs.length)await rebuildForm(P,out,formDocs,warn);
   if(info.lost)warn.push(info.lost===1?"One changed line couldn't be found in the file, so it was left as it was.":info.lost+" changed lines couldn't be found in the file, so they were left as they were.");
-  if(info.para&&Object.keys(info.para).length)warn.push(Object.keys(info.para).length===1?"A changed paragraph needed more room than it had, so its letters were made a little smaller to fit.":"Some changed paragraphs needed more room than they had, so their letters were made a little smaller to fit.");
+  if(info.over&&Object.keys(info.over).length)warn.push("A changed paragraph didn't fit in its space even with smaller letters, so its end runs into the words below it. Take out some words and save again.");
+  else if(info.para&&Object.keys(info.para).length)warn.push(Object.keys(info.para).length===1?"A changed paragraph needed more room than it had, so its letters were made a little smaller to fit.":"Some changed paragraphs needed more room than they had, so their letters were made a little smaller to fit.");
   if(info.std)warn.push("The PDF's own font didn't have every letter for "+(info.std===1?"one changed line":info.std+" changed lines")+", so a standard font was used there.");
   if(info.flat.length){var fl=info.flat.map(function(p){return list.indexOf(p)+1}).filter(function(n){return n>0});warn.push("A black-out box was over a picture on page"+(fl.length>1?"s ":" ")+fl.join(", ")+", so "+(fl.length>1?"those pages were":"that page was")+" saved as a picture to black it out for good.")}
   if(opt.shrink){$("busyT").textContent="Making the file smaller...";info.shrink=await shrinkDoc(P,out);$("busyT").textContent="Saving..."}
@@ -2426,7 +2514,7 @@ async function saveFlow(extract){
   busy(true,"Saving...");var res;
   try{res=await buildPdf({pages:list,lock:r.l,name:name,shrink:r.s})}catch(x){busy(false);toast("Couldn't make the PDF: "+(x&&x.message||x),9000);return}
   var ok;try{ok=await deliver(res.bytes,name,list.length,extract)}finally{busy(false)}
-  if(ok&&ok.ok){if(!extract){S.clean=snap();S.name=name;$("docName").value=name}var sz=r.s?(extract?" The file is "+mb(res.bytes.length)+".":res.bytes.length<res.orig*0.97?" The file is now "+mb(res.bytes.length)+" (it was "+mb(res.orig)+").":" It was already about as small as it can be ("+mb(res.bytes.length)+")."):"";toast((extract?"Saved the pages as ":"Saved ")+'"'+name+'".'+sz+(res.warn.length?" "+res.warn.join(" "):""),res.warn.length||sz?12000:5000);PE.lastSave={name:name,warn:res.warn,bytes:res.bytes}}
+  if(ok&&ok.ok){if(ok.name)name=cleanName(ok.name)||name;if(!extract){S.clean=snap();S.name=name;$("docName").value=name}var sz=r.s?(extract?" The file is "+mb(res.bytes.length)+".":res.bytes.length<res.orig*0.97?" The file is now "+mb(res.bytes.length)+" (it was "+mb(res.orig)+").":" It was already about as small as it can be ("+mb(res.bytes.length)+")."):"";toast((extract?"Saved the pages as ":"Saved ")+'"'+name+'".'+sz+(res.warn.length?" "+res.warn.join(" "):""),res.warn.length||sz?12000:5000);PE.lastSave={name:name,warn:res.warn,bytes:res.bytes}}
   else toast("Couldn't save: "+(ok&&ok.msg||"unknown problem"),9000);
 }
 PE.saveFlow=saveFlow;
@@ -2503,7 +2591,7 @@ window.addEventListener("message",async function(ev){
   if(ev.source!==window.parent||ev.source===window)return;var m=ev.data||{};
   if(m.t==="pe-open"){var list=(m.files||[]).map(function(f){return{name:f.name,type:f.type,bytes:new Uint8Array(f.buf)}});if(m.name)S.name=cleanName(m.name);if(list.length){await addFiles(list,null);if(m.name){S.name=cleanName(m.name);$("docName").value=S.name}}S.clean=snap();updBtns();post({t:"pe-opened",pages:S.pages.length});return}
   if(m.t==="pe-back"){closeFlow();return}
-  if(m.t==="pe-saved"&&waitSave&&waitSave.rid===m.rid){var w=waitSave;waitSave=null;w.res({ok:!!m.ok,msg:m.msg});return}
+  if(m.t==="pe-saved"&&waitSave&&waitSave.rid===m.rid){var w=waitSave;waitSave=null;w.res({ok:!!m.ok,msg:m.msg,name:m.name});return}
 });
 S.clean=snap();lastW=scrollEl.clientWidth;updBtns();layout();
 lib("pdflib").catch(function(){});lib("pdfjs").catch(function(){});
