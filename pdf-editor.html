@@ -96,6 +96,8 @@ input,select,textarea{font:inherit}
 .frow{display:flex;justify-content:space-between;align-items:baseline;gap:10px;width:100%;text-align:left;background:transparent;border:1px solid transparent;border-radius:8px;padding:7px 10px;color:inherit;cursor:pointer;font:inherit}
 .frow:hover{background:rgba(148,163,184,.14)}.frow.on{border-color:#38bdf8;background:rgba(56,189,248,.14)}
 .frow .fnm{font-size:18px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.frow .small{flex:none}
+.lostm{position:absolute;left:-3px;top:-3px;right:-3px;bottom:-3px;border:2px dashed #dc2626;border-radius:3px;pointer-events:none}
+.badch{outline:2px solid #dc2626!important;outline-offset:1px}
 .fgh{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#94a3b8;margin:10px 4px 2px}
 .ob svg text,.wi,.wpe,.ob textarea{font-kerning:none;font-variant-ligatures:none}
 </style>
@@ -265,6 +267,10 @@ var W1252="\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0
 function okCh(c){var n=c.charCodeAt(0);return c==="\n"||(n>=32&&n<=126)||(n>=160&&n<=255)||W1252.indexOf(c)>=0}
 function cleanText(s){s=String(s||"").replace(/\r\n?/g,"\n").replace(/\t/g,"    ").replace(/[\u00A0\u2007\u202F]/g," ").replace(/[\u2010\u2011\u2012\u2212]/g,"-").replace(/[\u02BC\u2032]/g,"'").replace(/[\u2033]/g,'"').replace(/\ufb00/g,"ff").replace(/\ufb01/g,"fi").replace(/\ufb02/g,"fl").replace(/\ufb03/g,"ffi").replace(/\ufb04/g,"ffl").replace(/[\ufb05\ufb06]/g,"st");var bad=[],out="";Array.from(s).forEach(function(c){if(okCh(c))out+=c;else if(bad.indexOf(c)<0)bad.push(c)});return{s:out,bad:bad}}
 PE.cleanText=cleanText;
+/* a letter that can't go into the PDF is pointed out as soon as it is typed, not only when the typing is finished (build 2026-12-15a);
+   letters a paragraph already had that can't be typed were pointed out when it opened (o.badc) */
+var badTold={};
+function badNow(o,t,el){var bad=cleanText(t).bad.filter(function(ch){return!(o.badc&&o.badc.indexOf(ch)>=0)});el.classList.toggle("badch",bad.length>0);if(!bad.length)return;var nw=bad.filter(function(ch){return!badTold[o.id+"|"+ch]});if(!nw.length)return;nw.forEach(function(ch){badTold[o.id+"|"+ch]=1});toast("These letters can't go into a PDF here, so they will be left out: "+bad.join(" "),8000)}
 
 /* ---------- geometry ----------
    Base frame: the page as the PDF shows it before any turning here (points, y down).
@@ -611,7 +617,7 @@ function objInner(o){
   if(o.t==="white")return'<div style="width:100%;height:100%;background:#fff;outline:1px dashed #94a3b8"></div>';
   if(o.t==="hi")return'<div style="width:100%;height:100%;background:rgba(255,230,0,.42);mix-blend-mode:multiply"></div>';
   if(o.t==="black")return'<div style="width:100%;height:100%;background:#000"></div>';
-  if(o.t==="words")return!o.ocr&&pvShown(o)&&S.edit!==o.id?"":wInner(o);
+  if(o.t==="words"){var lost=!o.ocr&&S.edit!==o.id&&pvLost(o);if(!o.ocr&&pvShown(o)&&S.edit!==o.id&&!lost)return"";return wInner(o)+(lost?'<div class="lostm"></div>':"")}
   return"";
 }
 function posObj(e,o,p){var c=toDisp(p,o.cx,o.cy),ang=(o.a+p.r)%360;e.style.left=(c[0]-o.w/2)*Z+"px";e.style.top=(c[1]-o.h/2)*Z+"px";e.style.width=o.w*Z+"px";e.style.height=o.h*Z+"px";e.style.transform=ang?"rotate("+ang+"deg)":""}
@@ -796,7 +802,7 @@ function mountEditor(o){
   var e=pagesEl.querySelector('.ob[data-oid="'+o.id+'"]');if(!e)return;var p=pageById(o.pg);
   if(o.t==="words"){mountWords(o,e,p);return}
   e.innerHTML="";var ta=document.createElement("textarea");ta.value=o.s||"";ta.setAttribute("aria-label","Text");ta.spellcheck=true;
-  var fit=function(){o.s=ta.value;var c=cleanText(ta.value);var tmp={s:c.s||"",fs:o.fs,font:o.font,b:o.b,it:o.it};var z=textSize(tmp);var ww=Math.max(z.w,o.fs*3),hh=z.h;resizeKeepTL(o,ww,hh);posObj(e,o,p);ta.style.width=Math.max(ww*Z,40)+"px";ta.style.height=hh*Z+"px";ta.style.fontSize=o.fs*Z+"px";ta.style.color=o.col;fStyle(ta.style,fFace(o.font,o.b,o.it,"sans"))};
+  var fit=function(){o.s=ta.value;badNow(o,ta.value,ta);var c=cleanText(ta.value);var tmp={s:c.s||"",fs:o.fs,font:o.font,b:o.b,it:o.it};var z=textSize(tmp);var ww=Math.max(z.w,o.fs*3),hh=z.h;resizeKeepTL(o,ww,hh);posObj(e,o,p);ta.style.width=Math.max(ww*Z,40)+"px";ta.style.height=hh*Z+"px";ta.style.fontSize=o.fs*Z+"px";ta.style.color=o.col;fStyle(ta.style,fFace(o.font,o.b,o.it,"sans"))};
   ta.oninput=fit;
   ta.onkeydown=function(k){if(k.key==="Escape"){k.preventDefault();finishEdit()}k.stopPropagation()};
   var born=Date.now(),foc=function(){try{ta.focus({preventScroll:true});ta.setSelectionRange(ta.value.length,ta.value.length)}catch(x){}};
@@ -828,17 +834,38 @@ function showOtb(){
 $("otb").addEventListener("pointerdown",function(e){e.preventDefault()});
 $("otb").addEventListener("click",function(ev){
   if(Date.now()<quietOtb)return;var t=ev.target.closest("[data-a]");if(!t)return;var o=objById(S.sel);if(!o)return;var a=t.getAttribute("data-a"),p=pageById(o.pg);
-  if(a==="del"){S.edit===o.id&&(S.edit=null);S.objs=S.objs.filter(function(x){return x.id!==o.id});S.sel=null;commit();redrawPage(p);showOtb();return}
+  var EDQ='.ob[data-oid="'+o.id+'"] textarea,.ob[data-oid="'+o.id+'"] input.wi,.ob[data-oid="'+o.id+'"] .wpe';
+  if(a==="del"||a==="wrm"){otbDrop(o,p,a,EDQ);return}
   if(a==="edit"){startEdit(o);return}
   if(a==="one"){paraOneLine(o);return}
-  var EDQ='.ob[data-oid="'+o.id+'"] textarea,.ob[data-oid="'+o.id+'"] input.wi,.ob[data-oid="'+o.id+'"] .wpe';
-  if(a==="wrm"){S.edit===o.id&&(S.edit=null);o.s="";if(o.para)o.runs=[];wLayout(o);commit();redrawPage(p);showOtb();return}
   if(a==="sm"||a==="lg"){var ed=S.edit===o.id,ta=ed&&pagesEl.querySelector(EDQ);if(ta)grabEd(o,ta);o.fs=Math.max(4,Math.min(72,Math.round((o.fs+(a==="lg"?1:-1))*2)/2));if(o.t==="words")wLayout(o);else{S.lastFs=o.fs;var z=textSize(o);resizeKeepTL(o,z.w,z.h)}if(!ed)commit();redrawPage(p);showOtb();return}
   if(a==="font"){fontSheet(o);return}
   if(a==="fam"){o.fam={sans:"serif",serif:"mono",mono:"sans"}[o.fam]||"sans";var ta3=S.edit===o.id&&pagesEl.querySelector(EDQ);if(ta3){grabEd(o,ta3);ta3.style.fontFamily=famCss(o.fam)}wLayout(o);if(!ta3)commit();redrawPage(p);showOtb();return}
   if(a==="col"){o.col=t.getAttribute("data-c");if(o.t!=="words")S.lastCol=o.col;var ta2=S.edit===o.id&&pagesEl.querySelector(EDQ);if(ta2){grabEd(o,ta2)}else commit();redrawPage(p);showOtb();return}
 });
 scrollEl.addEventListener("scroll",function(){if(!$("otb").hidden)showOtb()},{passive:true});
+/* Put back, Remove words and Delete on the small bar (build 2026-12-15a): what was typed is first kept in the undo list, so Undo always brings it back.
+   While typing in a changed line, Put back and Remove words ask first - the bar sits right next to the line, so they are easy to hit by mistake. */
+function otbDrop(o,p,a,EDQ){
+  var ed=S.edit===o.id,el=ed&&pagesEl.querySelector(EDQ);
+  if(el)grabEd(o,el);
+  var typed=ed&&(o.t==="text"?!!String(o.s||"").trim():o.t==="words"&&!(o.para?paraSame(o):(wSame(o)&&o.col===o.col0)));
+  var go=function(){
+    if(typed)commit();
+    S.edit===o.id&&(S.edit=null);
+    if(a==="del"){S.objs=S.objs.filter(function(x){return x.id!==o.id});S.sel=null}
+    else{o.s="";if(o.para)o.runs=[];wLayout(o)}
+    commit();redrawPage(p);showOtb();
+  };
+  if(!typed||o.t!=="words"){go();return}
+  var put=a==="del";
+  ask(put?"<h2>Throw away your typing?</h2><p>The words you typed in this line go away and the old words come back.</p>":"<h2>Remove these words?</h2><p>The words you typed go away and this line is left empty.</p>",
+    [{k:"y",label:put?"Put back":"Remove words",bad:true},{k:"",label:"Keep typing",pri:true}]).then(function(r){
+    if(r==="y"){if(objById(o.id))go();return}
+    var e2=pagesEl.querySelector(EDQ);if(e2)try{e2.focus({preventScroll:true})}catch(x){}
+  });
+}
+PE.otbDrop=otbDrop;
 
 /* ---------- signatures and initials ---------- */
 function trimPng(cv){
@@ -1472,9 +1499,9 @@ async function fontSheet(o){
     h+='<div class="seg" style="margin:0 0 8px"><button class="btn sm" type="button" id="fB" aria-pressed="'+(!!o.b&&!nb)+'"'+(nb?" disabled":"")+' style="font-weight:bold">Bold</button><button class="btn sm" type="button" id="fI" aria-pressed="'+(!!o.it&&!ni)+'"'+(ni?" disabled":"")+' style="font-style:italic">Italic</button></div>';
     if(nb||ni)h+='<p class="small" id="fBI" style="margin:-4px 0 8px">'+(nb&&ni?"This font has no bold or italic.":nb?"This font has no bold.":"This font has no italic.")+"</p>"}
   h+='<div class="flist">'+fRow("",words?"Automatic":"Standard",words?"Matches the page"+(o.am&&FBY[o.am]?" ("+FBY[o.am].n+")":""):"Helvetica",cur);
-  var uk=Object.keys(UF);if(uk.length){h+='<div class="fgh">Yours</div>';uk.forEach(function(k){h+=fRow(k,UF[k].n,k.charAt(0)==="l"?"On this computer":"From a file",cur)})}
+  var uk=Object.keys(UF);if(uk.length){h+='<div class="fgh">Yours</div>';uk.forEach(function(k){h+=fRow(k,UF[k].n,k.charAt(0)==="l"?"On this computer":k.charAt(0)==="w"?"Free font":"From a file",cur)})}
   FGRP.forEach(function(gn,gi){h+='<div class="fgh">'+esc(gn)+"</div>";FL.forEach(function(f){if(f.g===gi)h+=fRow("g:"+f.id,f.n,f.like?"Looks like "+f.like:"",cur)})});
-  h+='</div><div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'+(window.queryLocalFonts?'<button class="btn" type="button" id="fLoc">Fonts on this computer</button>':"")+'<button class="btn" type="button" id="fFile">Use a font file</button></div>';
+  h+='</div><div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px"><button class="btn" type="button" id="fGo">More free fonts (1,900)</button>'+(window.queryLocalFonts?'<button class="btn" type="button" id="fLoc">Fonts on this computer</button>':"")+'<button class="btn" type="button" id="fFile">Use a font file</button></div>';
   var io=null;
   await ask(h,[{k:"",label:"Done",pri:true}],function(c){
     var close=function(){var d=c.querySelector('[data-k=""]');d&&d.click()};
@@ -1483,6 +1510,7 @@ async function fontSheet(o){
     if(fb)fb.onclick=function(){var q=objById(o.id)||o;fApply(q,q.font||"",!q.b,!!q.it);fb.setAttribute("aria-pressed",String(!!q.b))};
     if(fi)fi.onclick=function(){var q=objById(o.id)||o;fApply(q,q.font||"",!!q.b,!q.it);fi.setAttribute("aria-pressed",String(!!q.it))};
     var fl=c.querySelector("#fLoc");if(fl)fl.onclick=function(){close();fLocal(o)};
+    var fg=c.querySelector("#fGo");if(fg)fg.onclick=function(){close();fGoogle(o)};
     c.querySelector("#fFile").onclick=function(){var inp=document.createElement("input");inp.type="file";inp.accept=".ttf,.otf,font/ttf,font/otf";inp.onchange=function(){var f=inp.files&&inp.files[0];if(f)fFromFile(o,f)};close();inp.click()};
     /* each font is fetched only when its row comes into view (not all of them at once); a row whose font can't be fetched says so */
     var rows=[].slice.call(c.querySelectorAll(".frow")).filter(function(b){return b.getAttribute("data-fk")});
@@ -1544,6 +1572,53 @@ async function fFromFile(o,file){
     fApply(o,k);
   }catch(x){toast("The font couldn't be used: "+(x&&x.message||x),8000)}finally{busy(false)}
 }
+/* ---------- more free fonts: the Google Fonts list (build 2026-12-15a) ----------
+   About 1,900 free fonts, all allowed in documents. The list (fonts/google-fonts.json) comes with the editor;
+   a font's files are downloaded (from the Fontsource copy of Google Fonts) only when it is picked, so this needs the internet.
+   Each entry: id|name|kind|plain weight|bold weight|italic weight|bold italic weight (0 = none). */
+var GF=null,GFP=null,GFV={};
+var GFC={s:"sans",f:"serif",d:"sans",h:"hand",m:"mono"},GFN={s:"Plain",f:"Classic",h:"Handwriting",d:"Fancy",m:"Typewriter"};
+var GFK=[["","All kinds"],["s","Plain"],["f","Classic"],["h","Handwriting"],["d","Fancy"],["m","Typewriter"]];
+function gfList(){if(GF)return Promise.resolve(GF);if(GFP)return GFP;
+  GFP=(async function(){var r=await fetch(FBASE+"google-fonts.json");if(!r.ok)throw new Error("list");var a=await r.json();GF=a.map(function(s){var q=String(s).split("|");return{id:q[0],n:q[1],c:q[2],r:+q[3]||400,b:+q[4]||0,ri:+q[5]||0,bi:+q[6]||0}});return GF})();
+  GFP.catch(function(){GFP=null});return GFP}
+function gfUrl(id,w,it,ext){return"https://cdn.jsdelivr.net/fontsource/fonts/"+id+"@latest/latin-"+w+"-"+(it?"italic":"normal")+"."+ext}
+/* each name in the list is shown in its own font (a small file, fetched only when its row comes into view) */
+function gfShow(f){if(GFV[f.id])return GFV[f.id];GFV[f.id]=(async function(){var ff=new FontFace("pefw-"+f.id,"url("+gfUrl(f.id,f.r,false,"woff2")+")");await ff.load();document.fonts.add(ff);return true})().catch(function(){return false});return GFV[f.id]}
+async function fGoogle(o){
+  var list=null;busy(true,"Getting the list of free fonts...");try{list=await gfList()}catch(x){list=null}finally{busy(false)}
+  if(!list){toast("The list of free fonts couldn't be loaded. Check the internet connection.",7000);return}
+  var io=null;
+  var pick=await ask('<h2>More free fonts</h2><p class="small" style="margin:0 0 8px">'+list.length.toLocaleString("en-US")+" free fonts from Google Fonts. A font is downloaded when you pick it, so this needs the internet.</p>"+
+    '<div class="row" style="gap:6px;flex-wrap:nowrap"><input class="typ" id="gS" placeholder="Search by name" autocomplete="off" style="flex:1;min-width:0"><select class="typ" id="gK" style="width:auto;flex:none" aria-label="Kind of font">'+GFK.map(function(k){return'<option value="'+k[0]+'">'+k[1]+"</option>"}).join("")+'</select></div><div class="flist" id="gL"></div>',
+    [{k:"",label:"Cancel",get:function(c){return c._pick||""}}],function(c){
+    var box=c.querySelector("#gL"),inp=c.querySelector("#gS"),sel=c.querySelector("#gK");
+    var draw=function(){
+      if(io)io.disconnect();var q=inp.value.trim().toLowerCase(),kd=sel.value,n=0,more=0,hh="";
+      list.forEach(function(f,i){if(kd&&f.c!==kd)return;if(q&&f.n.toLowerCase().indexOf(q)<0)return;if(n>=200){more++;return}n++;
+        hh+='<button type="button" class="frow" data-i="'+i+'"><span class="fnm" style="font-family:&quot;pefw-'+esc(f.id)+'&quot;,'+fGen(GFC[f.c])+'">'+esc(f.n)+'</span><span class="small">'+GFN[f.c]+"</span></button>"});
+      box.innerHTML=(hh||'<p class="small">No font by that name.</p>')+(more?'<p class="small" style="margin:6px 4px">'+more.toLocaleString("en-US")+" more. Type part of a name to find them.</p>":"");
+      box.scrollTop=0;
+      var rows=[].slice.call(box.querySelectorAll(".frow"));
+      rows.forEach(function(b){b.onclick=function(){c._pick=list[+b.getAttribute("data-i")];c.querySelector('[data-k=""]').click()}});
+      var ld=function(b){if(b._ld)return;b._ld=1;gfShow(list[+b.getAttribute("data-i")])};
+      if(window.IntersectionObserver){io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){io.unobserve(e.target);ld(e.target)}})},{root:box,rootMargin:"120px 0px"});rows.forEach(function(b){io.observe(b)})}else rows.slice(0,30).forEach(ld);
+    };
+    inp.oninput=draw;sel.onchange=draw;draw()});
+  if(io)io.disconnect();
+  if(!pick||!pick.id)return;
+  busy(true,"Getting "+pick.n+"...");
+  try{
+    var fk=await fkLib(),faces={};
+    var want=[["r",pick.r,false],["b",pick.b,false],["ri",pick.ri,true],["bi",pick.bi,true]].filter(function(w){return w[1]>0});
+    await Promise.all(want.map(async function(w){try{var r=await fetch(gfUrl(pick.id,w[1],w[2],"ttf"));if(!r.ok)return;var by=new Uint8Array(await r.arrayBuffer()),f=fkOpen(fk,by);if(f&&fEmbOk(f))faces[w[0]]={bytes:by,ps:f.postscriptName,fk:f}}catch(x){}}));
+    if(!faces.r){toast("This font couldn't be downloaded. Check the internet connection and try again.",8000);return}
+    var k="w:"+pick.id;UF[k]={n:pick.n,c:GFC[pick.c]||"sans",faces:faces};
+    if(!await fLoad(k,"r")){delete UF[k];toast("The browser couldn't show that font. Pick another one.",8000);return}
+    fApply(o,k);
+  }catch(x){toast("The font couldn't be used: "+(x&&x.message||x),8000)}finally{busy(false)}
+}
+PE.gfList=gfList;PE.fGoogle=fGoogle;
 function fGuessCls(nm){var s=String(nm).toLowerCase();if(/mono|courier|consol|typewriter/.test(s))return"mono";if(/script|hand|brush/.test(s))return"hand";if(/serif|times|roman|georgia|garamond|book|baskerville|cambria|minion|palatino|century/.test(s)&&!/sans/.test(s))return"serif";return"sans"}
 PE.fonts={FL:FL,UF:UF,fMatch:fMatch,fApply:fApply,fontSheet:fontSheet,fEmbed:fEmbed,fMeasure:fMeasure,fLoad:fLoad,fkLib:fkLib,ocrFontGuess:ocrFontGuess,fFromFile:fFromFile,oKey:oKey};
 /* a changed line is just as it was in the PDF */
@@ -1581,6 +1656,7 @@ function pvGet(p,sig){
   var pr=(async function(){
     var P=await lib("pdflib"),s=S.srcs[p.src],src=await srcDoc(s),pv=await P.PDFDocument.create(),cp=await pv.copyPages(src,[p.i]);pv.addPage(cp[0]);
     var info={lost:0,std:0,words:0,gone:0,annots:0,paths:0,removed:0,flat:[],miss:{},nol:{}};await pageEdits(P,pv,0,s,p,geo[k],objs,info,p.i);
+    var ent=pvCache[k];if(ent&&ent.sig===sig)ent.lost=info.lostIds||null;if(info.lostIds){var li=info.lostIds;setTimeout(function(){lostNote(li)},0)}
     if(info.para||info.over)objs.forEach(function(o){var ks=info.para&&info.para[o.id],ov=!!(info.over&&info.over[o.id]);if(ov||(ks&&ks<0.995))setTimeout(function(){paraWarn(o.id,ks||1,o.s+"|"+o.fs,ov)},0)});
     var b=await pv.save();return await openPdfjs(b);
   })();
@@ -1591,6 +1667,11 @@ function pvGet(p,sig){
 /* while a line on this page is being typed, the page picture stays as it is */
 function curSig(p,el){if(S.edit){var eo=objById(S.edit);if(eo&&eo.pg===p.id&&el._sigShown!=null)return el._sigShown}return pvSig(p)}
 function pvShown(o){var p=pageById(o.pg),el=p&&pgEl(p.id);return!!(el&&el._done&&el._sigShown&&el._sigShown===pvSig(p))}
+/* a change the page couldn't take (its old letters weren't found in the file) (build 2026-12-15a): what was typed stays on screen in a red dashed box, and a note says so */
+function pvLost(o){var p=pageById(o.pg);if(!p)return false;var c=pvCache[p.src+":"+p.i];return!!(c&&c.lost&&c.lost[o.id]&&c.sig===pvSig(p))}
+var lostTold={};
+function lostNote(ids){var n=0;Object.keys(ids).forEach(function(id){if(!lostTold[id]){lostTold[id]=1;n++}});if(n)toast("A change couldn't be made in this PDF, so it won't be saved. It stays on screen in a red dashed box. Use Add text for it instead.",10000)}
+PE.pvLost=pvLost;
 function pvRefresh(){pagesEl.querySelectorAll(".pg").forEach(function(el){if(el._key)renderPage(el)})}
 /* the page picture with the changes really made is rebuilt a moment after a change, when nothing else is going on, so it never holds up the next click */
 var pvT=0;function pvSoon(){clearTimeout(pvT);pvT=setTimeout(function(){whenIdle(pvRefresh)},350)}
@@ -1706,7 +1787,7 @@ function mountWords(o,e,p){
   if(o._wmin==null)o._wmin=o.w;
   e.innerHTML=wInner(o).replace(/<svg[\s\S]*<\/svg>/,"");
   var inp=document.createElement("input");inp.className="wi";inp.type="text";inp.value=o.s||"";inp.setAttribute("aria-label","Change these words");inp.spellcheck=true;inp.setAttribute("autocomplete","off");
-  var fit=function(){o.s=inp.value;wLayout(o);posObj(e,o,p);inp.style.top=((o.T-o.ascR*o.fs)*Z-2)+"px";inp.style.height=((o.ascR+o.dscR)*o.fs*Z+4)+"px";inp.style.width=Math.max(o.w*Z+8,60)+"px";inp.style.fontSize=o.fs*Z+"px";inp.style.color=o.col;fStyle(inp.style,fFace(oKey(o),o.b,o.it,o.fam));inp.style.background=o.mask||"#fff";var m=e.querySelector(".wm");if(m){m.style.width=(Math.min(Math.max(o.L,o._wmin||0)+0.8,o.w)/o.w*100)+"%"}};
+  var fit=function(){o.s=inp.value;badNow(o,inp.value,inp);wLayout(o);posObj(e,o,p);inp.style.top=((o.T-o.ascR*o.fs)*Z-2)+"px";inp.style.height=((o.ascR+o.dscR)*o.fs*Z+4)+"px";inp.style.width=Math.max(o.w*Z+8,60)+"px";inp.style.fontSize=o.fs*Z+"px";inp.style.color=o.col;fStyle(inp.style,fFace(oKey(o),o.b,o.it,o.fam));inp.style.background=o.mask||"#fff";var m=e.querySelector(".wm");if(m){m.style.width=(Math.min(Math.max(o.L,o._wmin||0)+0.8,o.w)/o.w*100)+"%"}};
   inp.oninput=fit;
   inp.onkeydown=function(k){if(k.key==="Enter"||k.key==="Escape"){k.preventDefault();finishEdit()}k.stopPropagation()};
   var born=Date.now(),foc=function(){try{inp.focus({preventScroll:true});inp.setSelectionRange(inp.value.length,inp.value.length)}catch(x){}};
@@ -1860,7 +1941,7 @@ async function pageEdits(P,d,pi,s,p,g,objs,info,spi){
   Wo.forEach(function(o){
     if(o.para){paraEdit(o,{byId:byId,rm:rm,masks:masks,texts:texts,fontFor:fontFor,stdFor:stdFor,bp:bp,info:info,fGet:function(k,b,it){return fGet(d,k,b,it)}});return}
     var gs=(o.ids||[]).map(function(id){return byId[id]});
-    if(!gs.length||gs.some(function(x){return!x})){info.lost++;return}
+    if(!gs.length||gs.some(function(x){return!x})){info.lost++;(info.lostIds=info.lostIds||{})[o.id]=1;return}
     gs.forEach(function(x){rm.add(gid(x))});
     masks.push({css:o.mask||"#ffffff",polys:gs.map(function(x){return x.q}),grow:0.8});
     if(!o.s)return;
@@ -2643,7 +2724,7 @@ function mountPara(o,e,p){
   d.innerHTML=(o.runs||[]).map(function(r){var s=paraStyle(o,r[1]),F=fFace(s.k,s.b,s.it,s.fam);return'<span data-r="'+r[1]+'" style="font-family:'+esc(F.f)+";font-size:"+(s.sz*k0*Z)+"px;color:"+s.col+";font-weight:"+F.w+";font-style:"+F.s+'">'+esc(r[0])+"</span>"}).join("");
   var ds=d.style;ds.left=o.bodyL*Z+"px";ds.top=(o.T*Z-base)+"px";ds.width=Math.max(20,(o.W-o.bodyL)*Z)+"px";ds.fontSize=F+"px";ds.lineHeight=LHp+"px";ds.fontFamily=fFace(M.k,M.b,M.it,M.fam).f;ds.color=M.col;
   ds.textIndent=(o.ind-o.bodyL)*Z+"px";ds.background=bg;ds.textAlign=o.just?"justify":"left";ds.minHeight=LHp+"px";
-  d.oninput=function(){var rs=readRuns(d,o);o.runs=rs;o.s=runsText(rs)};
+  d.oninput=function(){var rs=readRuns(d,o);o.runs=rs;o.s=runsText(rs);badNow(o,o.s,d)};
   d.onkeydown=function(k){if(k.key==="Escape"){k.preventDefault();finishEdit()}else if(k.key==="Enter"&&!po){k.preventDefault();try{document.execCommand("insertLineBreak")}catch(x){}}k.stopPropagation()};
   if(!po)d.addEventListener("paste",function(ev){var t=ev.clipboardData&&ev.clipboardData.getData("text/plain");if(t==null)return;ev.preventDefault();try{document.execCommand("insertText",false,t)}catch(x){}});
   var cat=S.caretAt&&S.caretAt.pg===p.id?S.caretAt:null;S.caretAt=null;
@@ -2704,7 +2785,7 @@ PE.paraOneLine=paraOneLine;
 /* ---------- saving a typed paragraph (inside the PDF, in its own fonts) ---------- */
 function paraEdit(o,C){
   var byId=C.byId,lines=o.lines.map(function(l){return(l.ids||[]).map(function(id){return byId[id]})});
-  if(!lines.length||lines.some(function(l){return!l.length||l.some(function(x){return!x})})){C.info.lost++;return}
+  if(!lines.length||lines.some(function(l){return!l.length||l.some(function(x){return!x})})){C.info.lost++;(C.info.lostIds=C.info.lostIds||{})[o.id]=1;return}
   var g00=lines[0][0],T0=g00.trm,sc0=Math.hypot(T0[0],T0[1])||1,ux=T0[0]/sc0,uy=T0[1]/sc0,vx=-uy,vy=ux;
   if(T0[2]*vx+T0[3]*vy<0){vx=uy;vy=-ux}
   var O=g00.o,al=function(P){return(P[0]-O[0])*ux+(P[1]-O[1])*uy},up=function(P){return(P[0]-O[0])*vx+(P[1]-O[1])*vy};
