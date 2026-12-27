@@ -287,7 +287,16 @@ function objById(id){for(var i=0;i<S.objs.length;i++)if(S.objs[i].id===id)return
 /* ---------- opening files ---------- */
 function isPdf(f){if(/pdf/i.test(f.type||"")||/\.pdf$/i.test(f.name||""))return true;var b=f.bytes,n=Math.min(b.length,1024);for(var i=0;i<n-4;i++)if(b[i]===37&&b[i+1]===80&&b[i+2]===68&&b[i+3]===70)return true;return false}
 function isImg(f){return/^image\//i.test(f.type||"")||/\.(jpe?g|png|gif|webp|bmp|heic|heif|avif)$/i.test(f.name||"")}
-function ask(html,buttons,setup){return new Promise(function(res){var c=$("sheetCard");c.innerHTML=html+'<div class="row end" id="askRow"></div>';var row=c.querySelector("#askRow");buttons.forEach(function(b){var e=document.createElement("button");e.type="button";e.className="btn"+(b.pri?" pri":"")+(b.bad?" bad":"");e.textContent=b.label;e.setAttribute("data-k",b.k);e.onclick=function(){var v=b.k;if(b.get)v=b.get(c);$("sheet").hidden=true;c.innerHTML="";res(v)};row.appendChild(e)});$("sheet").hidden=false;setup&&setup(c);var f=c.querySelector("input,button.pri");if(f){try{f.focus()}catch(x){}setTimeout(function(){try{document.activeElement!==f&&f.focus()}catch(x){}},30)}})}
+function ask(html,buttons,setup){return new Promise(function(res){var c=$("sheetCard"),was=document.activeElement;c.innerHTML=html+'<div class="row end" id="askRow"></div>';
+  var hd=c.querySelector("h2");if(hd){hd.id="askH";c.setAttribute("aria-labelledby","askH")}else c.removeAttribute("aria-labelledby");
+  var key=function(e){
+    if($("sheet").hidden){document.removeEventListener("keydown",key,true);return}
+    if(e.key==="Escape"&&!e.isComposing){var no=c.querySelector('#askRow [data-k=""]')||(buttons.length===1?c.querySelector("#askRow button"):null);if(no){e.preventDefault();e.stopPropagation();no.click()}return}
+    if(e.key!=="Tab")return;
+    var f=Array.prototype.filter.call(c.querySelectorAll("a[href],button,input,select,textarea,[tabindex]"),function(x){return!x.disabled&&x.tabIndex>=0&&x.getClientRects().length});if(!f.length)return;
+    var i=f.indexOf(document.activeElement);if(!c.contains(document.activeElement)||(e.shiftKey?i<=0:i===f.length-1)){e.preventDefault();f[e.shiftKey?f.length-1:0].focus()}};
+  document.addEventListener("keydown",key,true);
+  var row=c.querySelector("#askRow");buttons.forEach(function(b){var e=document.createElement("button");e.type="button";e.className="btn"+(b.pri?" pri":"")+(b.bad?" bad":"");e.textContent=b.label;e.setAttribute("data-k",b.k);e.onclick=function(){var v=b.k;if(b.get)v=b.get(c);$("sheet").hidden=true;c.innerHTML="";document.removeEventListener("keydown",key,true);if(was&&was.tagName==="BUTTON"&&was.isConnected)try{was.focus({preventScroll:true})}catch(x){}res(v)};row.appendChild(e)});$("sheet").hidden=false;setup&&setup(c);var f=c.querySelector("input,button.pri");if(f){try{f.focus()}catch(x){}setTimeout(function(){try{document.activeElement!==f&&f.focus()}catch(x){}},30)}})}
 PE.ask=ask;
 
 async function openPdfjs(bytes,pw){var L=await lib("pdfjs");var t=L.getDocument({data:bytes.slice(),password:pw||undefined,isEvalSupported:false,disableAutoFetch:true,stopAtErrors:false});return await t.promise}
@@ -1821,7 +1830,7 @@ async function findFlow(){
 }
 async function findRun(f,rep,mc){
   var re=new RegExp(escRe(f),mc?"g":"gi"),n=0,found=0,pages=[],hits=new Set(),made=0,cleaned=rep==null?null:cleanText(rep);
-  if(cleaned&&cleaned.bad.length)toast("These letters can't go in the PDF and were left out: "+cleaned.bad.join(" "),7000);
+  var lost=cleaned&&cleaned.bad.length?" These letters can't go in the PDF and were left out: "+cleaned.bad.join(" "):"";
   busy(true,"Searching...");
   try{
     for(var i=0;i<S.pages.length;i++){
@@ -1845,9 +1854,9 @@ async function findRun(f,rep,mc){
     }
   }finally{busy(false)}
   var where=pages.length?(pages.length===1?" on page "+pages[0]:" on pages "+pages.slice(0,-1).join(", ")+" and "+pages[pages.length-1]):"";
-  if(!n&&found&&rep!=null){toast('"'+f+'" was found, but it already says "'+cleaned.s+'" there, so nothing was changed.',7000);return{n:0,found:found}}
+  if(!n&&found&&rep!=null){toast('"'+f+'" was found, but it already says "'+cleaned.s+'" there, so nothing was changed.'+lost,lost?10000:7000);return{n:0,found:found}}
   if(!n){toast('"'+f+'" wasn\'t found in the PDF\'s words.'+(S.pages.some(function(p){var G=geo[p.src+":"+p.i];return G&&!G.ocr&&(S.srcs[p.src].kind==="pic"||(G.wp&&!G.wp.length&&G.nimg))})?" Scanned pages that weren't read can't be searched.":""),7000);return{n:0}}
-  if(rep!=null){S.hits=null;commit();layout();toast("Replaced "+n+" time"+(n===1?"":"s")+where+". Check them, then press Save.",7000);return{n:n,pages:pages}}
+  if(rep!=null){S.hits=null;commit();layout();toast("Replaced "+n+" time"+(n===1?"":"s")+where+". Check them, then press Save."+lost,lost?12000:7000);return{n:n,pages:pages}}
   S.hits=hits;if(S.tool!=="words")setTool("words");else wordsTool(true);
   toast("Found "+n+" time"+(n===1?"":"s")+where+". They're marked in yellow. Tap one to change it.",8000);
   var first=S.pages[pages[0]-1],fe=first&&pgEl(first.id);if(fe)scrollEl.scrollTop+=fe.getBoundingClientRect().top-scrollEl.getBoundingClientRect().top-10;
@@ -3113,7 +3122,7 @@ document.addEventListener("dblclick",function(){
   try{if(ec.nodeType===3&&eo>=n){var r2=r.cloneRange();r2.setEnd(ec,eo-n);s.removeAllRanges();s.addRange(r2)}else if(s.modify){for(var i=0;i<n;i++)s.modify("extend","backward","character")}}catch(x){}
 },true);
 var lastW=0,rt=0;window.addEventListener("resize",function(){clearTimeout(rt);rt=setTimeout(function(){var w=scrollEl.clientWidth;if(Math.abs(w-lastW)>2){lastW=w;S.pages.length&&layout()}else showOtb()},180)});
-window.addEventListener("beforeunload",function(e){if(!EMB&&isDirty()){e.preventDefault();e.returnValue=""}});
+window.addEventListener("beforeunload",function(e){if(isDirty()){e.preventDefault();e.returnValue=""}});
 
 /* ---------- talking with Rental HQ ---------- */
 window.addEventListener("message",async function(ev){
