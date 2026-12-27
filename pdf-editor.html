@@ -1903,6 +1903,33 @@ function rewriteShow(op,gl,rm){
   if(op.op==='"')return fmtN(A(0))+" Tw "+fmtN(A(1))+" Tc T* "+tj;
   return tj;
 }
+/* "Replacement text": tagged PDFs repeat words in a hidden note (ActualText, Alt, E) for screen readers and copying. Around words that were
+   changed or blacked out that note is taken out too, in the page and in every drawing it uses. */
+var RTXT=["ActualText","Alt","E"];
+function tokStr(t){
+  if(!t)return"null";
+  if(t.t==="#")return fmtN(t.v);if(t.t==="n")return"/"+t.v.replace(/[^!-~]|[#()<>\[\]{}\/%]/g,function(c){var h=(c.charCodeAt(0)&255).toString(16);return"#"+(h.length<2?"0":"")+h});
+  if(t.t==="b")return t.v?"true":"false";if(t.t==="a")return"["+t.v.map(tokStr).join(" ")+"]";
+  if(t.t==="s"){var h="";for(var i=0;i<t.v.length;i++)h+=hexOf(t.v[i],1);return"<"+h+">"}
+  if(t.t==="d")return"<<"+Object.keys(t.v).map(function(k){return tokStr({t:"n",v:k})+" "+tokStr(t.v[k])}).join(" ")+">>";
+  return"null";
+}
+function markedText(sc,edits,need){
+  var pos={},named={};Object.keys(edits).forEach(function(k){pos[k]=edits[k].map(function(e){return[e.s,e.e]})});
+  need.forEach(function(k){var st=sc.streams[k],up=st&&sc.streams[st.pkey];if(up)up.ops.forEach(function(op){if(op.op==="Do"&&op.a[0]&&op.a[0].v===st.name)(pos[st.pkey]=pos[st.pkey]||[]).push([op.s,op.e])})});
+  need.forEach(function(k){
+    var st=sc.streams[k],ps=pos[k];if(!st||!ps)return;var stack=[],done=function(m){if(!m.hit)return;var up=stack[stack.length-1];if(up)up.hit=true;var p=m.op.a[1];
+      if(m.op.op!=="BDC"||!p)return;if(p.t==="n"){(named[k]=named[k]||{})[p.v]=1;return}
+      if(p.t!=="d"||!RTXT.some(function(x){return x in p.v}))return;var v={};Object.keys(p.v).forEach(function(x){if(RTXT.indexOf(x)<0)v[x]=p.v[x]});
+      (edits[k]=edits[k]||[]).push({s:m.op.s,e:m.op.e,txt:tokStr(m.op.a[0])+" "+tokStr({t:"d",v:v})+" BDC"})};
+    st.ops.forEach(function(op){
+      if(op.op==="BMC"||op.op==="BDC"){stack.push({op:op,hit:false});return}
+      if(op.op==="EMC"){var m=stack.pop();if(m)done(m);return}
+      if(stack.length&&ps.some(function(q){return op.s>=q[0]&&op.s<q[1]}))stack[stack.length-1].hit=true});
+    while(stack.length)done(stack.pop());
+  });
+  return named;
+}
 function spliceBytes(bytes,list){
   list.sort(function(a,b){return a.s-b.s});var enc=new TextEncoder(),parts=[],at=0,tot=0;
   list.forEach(function(e){if(e.s<at)return;parts.push(bytes.subarray(at,e.s));parts.push(enc.encode(" "+e.txt+" "));at=e.e});parts.push(bytes.subarray(at));
@@ -1994,10 +2021,14 @@ async function pageEdits(P,d,pi,s,p,g,objs,info,spi){
     Object.keys(byOp).forEach(function(k){var b=byOp[k];if(!b.hit)return;var op=sc.streams[b.sk].ops[b.oi];(edits[b.sk]=edits[b.sk]||[]).push({s:op.s,e:op.e,txt:rewriteShow(op,b.gl,rm)})});
     dropPaths.forEach(function(pt){var st=sc.streams[pt.sk],a=st.ops[pt.s],z=st.ops[pt.e];if(!a||!z)return;(edits[pt.sk]=edits[pt.sk]||[]).push({s:a.s,e:z.e,txt:""});info.paths++});
     var need=new Set();Object.keys(edits).forEach(function(k){var x=k;while(x){need.add(x);x=sc.streams[x]&&sc.streams[x].pkey}});
+    var named=markedText(sc,edits,need);
     var memo=new Map(),xoMemo=new Map();
     var cl=function(dct){if(!dct)return null;if(memo.has(dct))return memo.get(dct);var c=dct.clone(ctx);memo.set(dct,c);return c};
     var xoOf=function(orig){var rc=cl(orig);if(xoMemo.has(rc))return xoMemo.get(rc);var x=rc.lookup(N("XObject")),xc=x&&x.clone?x.clone(ctx):ctx.obj({});rc.set(N("XObject"),xc);xoMemo.set(rc,xc);return xc};
     var pres=sc.streams.p.res;res=pres?cl(pres):ctx.obj({});if(pres)memo.set(pres,res);node.set(N("Resources"),res);
+    Object.keys(named).forEach(function(k){var rc=cl(sc.streams[k].res),pr=rc&&rc.lookup(N("Properties"));if(!pr||!pr.clone)return;var pc=pr.clone(ctx),chg=false;
+      Object.keys(named[k]).forEach(function(nm){var o=pr.lookup(N(nm));if(!o||!o.clone||!RTXT.some(function(x){return o.get(N(x))}))return;var c=o.clone(ctx);RTXT.forEach(function(x){c.delete(N(x))});pc.set(N(nm),c);chg=true});
+      if(chg)rc.set(N("Properties"),pc)});
     need.forEach(function(k){
       if(k==="p")return;var st=sc.streams[k],xo=st.xo;if(!xo||!xo.dict)return;
       var nb=edits[k]?spliceBytes(st.bytes,edits[k]):st.bytes,dict={};
