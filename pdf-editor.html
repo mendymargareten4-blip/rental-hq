@@ -1420,7 +1420,7 @@ async function fDrawLine(out,pg,txt,pf,nm,size,at,opt,cache,miss){
     if(!has){if(ch==="\u00ad"||!stdGlyphs(nm,ch).length)return;if(fk&&miss)miss[ch]=1}
     if(r&&r.s===!has)r.t+=has?c0:ch;else{r={s:!has,t:has?c0:ch};runs.push(r)}});
   if(runs.some(function(x){return x.s}))sf=cache["sf:"+nm]||(cache["sf:"+nm]=await out.embedFont(nm));
-  var x=0;runs.forEach(function(r){var f=r.s?sf:pf,q=at(x),o2={x:q[0],y:q[1],size:size,font:f};for(var k in opt)o2[k]=opt[k];if(r.t.trim())pg.drawText(r.t,o2);x+=f.widthOfTextAtSize(r.t,size)});
+  var x=0;runs.forEach(function(r){var f=r.s?sf:pf,x1=x;covText(pg,r.t,f,size,function(v){return at(x1+v)},opt,cache);x+=f.widthOfTextAtSize(r.t,size)});
 }
 function fAsc(pf){var fk=pf.embedder.font,u=fk.unitsPerEm||1000;return[Math.min(1.2,Math.max(0.5,fk.ascent/u)),Math.max(-0.5,Math.min(-0.1,fk.descent/u))]}
 /* the fonts a page's changed lines need are fetched before the page is changed (the changing itself can't wait) */
@@ -1811,12 +1811,13 @@ async function findFlow(){
   if(S.edit)finishEdit();select(null);
   var r=await ask('<h2>Find and replace</h2><p>Finds words in the PDF\'s own text (one line at a time) and can change every match.</p><label class="small" for="fFind">Find</label><input class="typ" id="fFind" autocomplete="off"><label class="small" for="fRep" style="display:block;margin-top:8px">Replace with (leave empty to only find)</label><input class="typ" id="fRep" autocomplete="off"><label class="row small" style="gap:6px"><input type="checkbox" id="fCase"> Match capital letters exactly</label>',
     [{k:"",label:"Cancel"},{k:"find",label:"Find",get:function(c){return JSON.stringify({k:"find",f:c.querySelector("#fFind").value,r:c.querySelector("#fRep").value,m:c.querySelector("#fCase").checked})}},{k:"rep",label:"Replace all",pri:true,get:function(c){return JSON.stringify({k:"rep",f:c.querySelector("#fFind").value,r:c.querySelector("#fRep").value,m:c.querySelector("#fCase").checked})}}],
-    function(c){var a=c.querySelector("#fFind"),b=c.querySelector("#fRep");a.focus();a.onkeydown=b.onkeydown=function(e){e.key==="Enter"&&c.querySelector('[data-k="rep"]').click()};var last=PE.lastFind;if(last){a.value=last.f;b.value=last.r;c.querySelector("#fCase").checked=last.m}});
+    function(c){var a=c.querySelector("#fFind"),b=c.querySelector("#fRep");a.focus();a.onkeydown=b.onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();c.querySelector('[data-k="find"]').click()}};var last=PE.lastFind;if(last){a.value=last.f;b.value=last.r;c.querySelector("#fCase").checked=last.m}});
   if(!r)return;r=JSON.parse(r);PE.lastFind=r;
   if(!r.f){toast("Type the words to find.");return}
   var scans=await scanList();
   if(scans.length){var a=await ask("<h2>"+(scans.length===1?"1 page is a scanned paper":scans.length+" pages are scanned papers")+"</h2><p>Its words are part of a picture. To search "+(scans.length===1?"it":"them")+", Rental HQ first reads the words (a few seconds a page"+(OCR.w?"":"; the first time it gets the reader, about 7 MB")+").</p>",[{k:"",label:"Search without "+(scans.length===1?"it":"them")},{k:"read",label:"Read, then search",pri:true}]);if(a==="read"){var rr=await ocrPages(scans);if(!rr)return}}
-  return await findRun(r.f,r.k==="rep"?r.r:null,r.m);
+  /* nothing typed under "Replace with" = only find, as the box says */
+  return await findRun(r.f,r.k==="rep"&&r.r!==""?r.r:null,r.m);
 }
 async function findRun(f,rep,mc){
   var re=new RegExp(escRe(f),mc?"g":"gi"),n=0,found=0,pages=[],hits=new Set(),made=0,cleaned=rep==null?null:cleanText(rep);
@@ -1969,7 +1970,7 @@ async function pageEdits(P,d,pi,s,p,g,objs,info,spi){
     sc.glyphs.forEach(function(gl){if(glyphUnder(gl,bp)){rm.add(gid(gl));info.gone++}});
     flat=sc.imgs.some(function(im){return bp.some(function(b){return polysHit(im.q,b)})});
     var seenP={};sc.paths.forEach(function(pt){var k=pt.sk+"|"+pt.s;if(seenP[k]||pt.clip||!pt.pts.length)return;if(bp.some(function(b){return pt.pts.every(function(q){return polyHas(b,q[0],q[1])})})){seenP[k]=1;dropPaths.push(pt)}});
-    try{var an=node.Annots();if(an)for(var i=an.size()-1;i>=0;i--){var a=an.lookup(i),r=a&&a.lookup&&a.lookup(N("Rect"));if(!r||!r.asArray)continue;var rv=r.asArray().map(function(x){return nv(ctx.lookup(x))||0}),poly=[[rv[0],rv[1]],[rv[2],rv[1]],[rv[2],rv[3]],[rv[0],rv[3]]];if(bp.some(function(b){return polysHit(poly,b)})){an.remove(i);info.annots++}}}catch(x){}
+    try{var an=node.Annots();if(an)for(var i=an.size()-1;i>=0;i--){var a=an.lookup(i),r=a&&a.lookup&&a.lookup(N("Rect"));if(!r||!r.asArray)continue;var rv=r.asArray().map(function(x){return nv(ctx.lookup(x))||0}),wg=String(a.lookup(N("Subtype")))==="/Widget";/* a form box that is only touched at its very edge stays */if(wg){var x0=Math.min(rv[0],rv[2]),x1=Math.max(rv[0],rv[2]),y0=Math.min(rv[1],rv[3]),y1=Math.max(rv[1],rv[3]),ix=Math.min(2,(x1-x0)*0.2),iy=Math.min(2,(y1-y0)*0.2);rv=[x0+ix,y0+iy,x1-ix,y1-iy]}var poly=[[rv[0],rv[1]],[rv[2],rv[1]],[rv[2],rv[3]],[rv[0],rv[3]]];if(bp.some(function(b){return polysHit(poly,b)})){an.remove(i);info.annots++;if(wg)(d._gone=d._gone||[]).push(a)}}}catch(x){}
   }
   var res;
   if(flat){
@@ -2892,27 +2893,60 @@ PE.snap=snap;PE.commit=commit;PE.undo=undo;PE.redo=redo;PE.isDirty=isDirty;
 
 /* ---------- building the new PDF ---------- */
 function rgbOf(P,h){var m=/^#?([0-9a-f]{6})$/i.exec(h||"");var n=m?parseInt(m[1],16):0;return P.rgb((n>>16&255)/255,(n>>8&255)/255,(n&255)/255)}
+/* Things added in the editor (words, signatures, pictures, marks) that lie under a black-out box: the covered part is left out of the file, not just covered (build 2026-12-26a).
+   A box covers everything that was there before it. Words or marks put on top of a box later stay, unless they are too dark to see there. Changed words on a scanned page are always under. */
+function darkCol(h){var c=hexRgb(h||"#000000");return 0.299*c[0]+0.587*c[1]+0.114*c[2]<0.3}
+function coversOf(os,o){var k=os.indexOf(o),low=o.t==="words"||((o.t==="text"||o.t==="check"||o.t==="x")&&darkCol(o.col));return os.filter(function(b,i){return b.t==="black"&&(i>k||low)})}
+function under(cache,x,y){return cache._bp.some(function(b){return polyHas(b,x,y)})}
+function covText(pg,s,f,size,at,opt,cache){
+  var put=function(t,x){if(!t.trim())return;var q=at(x),o2={x:q[0],y:q[1],size:size,font:f};for(var k in opt)o2[k]=opt[k];pg.drawText(t,o2)};
+  if(!cache._bp||!cache._bp.length){put(s,0);return}
+  var a=at(0),b=at(100),dx=(b[0]-a[0])/100,dy=(b[1]-a[1])/100,x=0,run="",rx=0,hid=0,parts=[];
+  Array.from(s).forEach(function(ch){var w=f.widthOfTextAtSize(ch,size),p=at(x),e=[p[0]+dx*w,p[1]+dy*w],lo=-0.22*size,hi=0.75*size,
+      q=[[p[0]-dy*lo,p[1]+dx*lo],[e[0]-dy*lo,e[1]+dx*lo],[e[0]-dy*hi,e[1]+dx*hi],[p[0]-dy*hi,p[1]+dx*hi]];
+    if(glyphUnder({q:q},cache._bp)){hid++;if(run)parts.push([run,rx]);run=""}else{if(!run)rx=x;run+=ch}
+    x+=w});
+  if(!hid){put(s,0);return}
+  if(run)parts.push([run,rx]);parts.forEach(function(r){put(r[0],r[1])});
+}
+/* the picture with the part under the black-out boxes really taken out of it */
+async function covImg(P,out,im,o,bo){
+  var el=await new Promise(function(res,rej){var i=new Image();i.onload=function(){res(i)};i.onerror=function(){rej(new Error("A picture under a black-out box couldn't be opened."))};i.src=im.url}),
+    cv=document.createElement("canvas"),png=im.type==="png";cv.width=el.naturalWidth;cv.height=el.naturalHeight;var cx=cv.getContext("2d");cx.drawImage(el,0,0);
+  if(png)cx.globalCompositeOperation="destination-out";cx.fillStyle="#000";
+  bo.forEach(function(b){cx.beginPath();[[-1,-1],[1,-1],[1,1],[-1,1]].forEach(function(s,i){var v=rot(b.a,s[0]*(b.w/2+0.5),s[1]*(b.h/2+0.5)),l=rot(-o.a,b.cx+v[0]-o.cx,b.cy+v[1]-o.cy),X=(l[0]/o.w+0.5)*cv.width,Y=(l[1]/o.h+0.5)*cv.height;i?cx.lineTo(X,Y):cx.moveTo(X,Y)});cx.closePath();cx.fill()});
+  var bl=await new Promise(function(r){cv.toBlob(r,png?"image/png":"image/jpeg",0.92)}),by=new Uint8Array(await bl.arrayBuffer());cv.width=cv.height=0;
+  return png?await out.embedPng(by):await out.embedJpg(by);
+}
 async function drawObj(P,out,pg,o,g,font,cache){
   var rr=((g.R-o.a)%360+360)%360,deg=P.degrees(rr);
   var U=function(lx,ly){var v=rot(o.a,lx-o.w/2,ly-o.h/2);return g.vp0.convertToPdfPoint(o.cx+v[0],o.cy+v[1])};
+  var bo=(o.t==="text"||o.t==="img"||o.t==="words"||o.t==="check"||o.t==="x")&&cache._os?coversOf(cache._os,o).filter(function(b){return o.t==="text"||o.t==="words"||polysHit(objPoly(o,g,2),objPoly(b,g,0.5))}):[];cache._bp=bo.map(function(b){return objPoly(b,g,0.5)});
   if(o.t==="text"){var c=rgbOf(P,o.col),tf=font,ls=String(o.s||"").split("\n");
     if(fOk(o.font)){var tpf=await fEmbed(out,o.font,o.b,o.it),tsn=fStdNm(fSty(o.font,o.b,o.it),"sans");if(!tpf)fCm(cache,"_nol")[fName(o.font)]=1;
       for(var li=0;li<ls.length;li++){if(!ls[li].trim())continue;var by=BL*o.fs+li*LH*o.fs;await fDrawLine(out,pg,ls[li],tpf,tsn,o.fs,function(x){return U(x,by)},{color:c,rotate:deg},cache,fCm(cache,"_miss"))}return}
-    if(o.b||o.it){var nm0=stdName({fam:"sans",b:o.b,it:o.it});tf=cache["sf:"+nm0]||(cache["sf:"+nm0]=await out.embedFont(nm0))}ls.forEach(function(l,i){if(!l.trim())return;var q=U(0,BL*o.fs+i*LH*o.fs);pg.drawText(l,{x:q[0],y:q[1],size:o.fs,font:tf,color:c,rotate:deg})});return}
-  if(o.t==="img"){var im=S.imgs[o.img];if(!im)return;var e=cache[o.img];if(!e){e=im.type==="png"?await out.embedPng(im.bytes):await out.embedJpg(im.bytes);cache[o.img]=e}var q2=U(0,o.h);pg.drawImage(e,{x:q2[0],y:q2[1],width:o.w,height:o.h,rotate:deg});return}
+    if(o.b||o.it){var nm0=stdName({fam:"sans",b:o.b,it:o.it});tf=cache["sf:"+nm0]||(cache["sf:"+nm0]=await out.embedFont(nm0))}ls.forEach(function(l,i){if(!l.trim())return;var y=BL*o.fs+i*LH*o.fs;covText(pg,l,tf,o.fs,function(x){return U(x,y)},{color:c,rotate:deg},cache)});return}
+  if(o.t==="img"){var im=S.imgs[o.img];if(!im)return;var e=bo.length?await covImg(P,out,im,o,bo):cache[o.img];if(!e){e=im.type==="png"?await out.embedPng(im.bytes):await out.embedJpg(im.bytes);cache[o.img]=e}var q2=U(0,o.h);pg.drawImage(e,{x:q2[0],y:q2[1],width:o.w,height:o.h,rotate:deg});return}
   if(o.t==="words"){if(o.ocr)await drawOcrWords(P,out,pg,o,g,cache);return}
   if(o.t==="black"){var q4=U(0,o.h);pg.drawRectangle({x:q4[0],y:q4[1],width:o.w,height:o.h,rotate:deg,borderWidth:0,color:P.rgb(0,0,0)});return}
   if(o.t==="white"||o.t==="hi"){var q3=U(0,o.h),opt={x:q3[0],y:q3[1],width:o.w,height:o.h,rotate:deg,borderWidth:0,color:o.t==="white"?P.rgb(1,1,1):P.rgb(1,0.9,0)};if(o.t==="hi"){opt.opacity=0.42;try{opt.blendMode=P.BlendMode.Multiply}catch(x){}}pg.drawRectangle(opt);return}
-  if(o.t==="check"||o.t==="x"){var th=0.12*Math.min(o.w,o.h),col=rgbOf(P,o.col||"#000000"),cap=P.LineCapStyle?P.LineCapStyle.Round:undefined,seg=function(a,b){var s=U(a[0]*o.w,a[1]*o.h),t=U(b[0]*o.w,b[1]*o.h);pg.drawLine({start:{x:s[0],y:s[1]},end:{x:t[0],y:t[1]},thickness:th,color:col,lineCap:cap})};
+  if(o.t==="check"||o.t==="x"){var th=0.12*Math.min(o.w,o.h),col=rgbOf(P,o.col||"#000000"),cap=P.LineCapStyle?P.LineCapStyle.Round:undefined,line=function(s,t){pg.drawLine({start:{x:s[0],y:s[1]},end:{x:t[0],y:t[1]},thickness:th,color:col,lineCap:cap})},seg=function(a,b){var s=U(a[0]*o.w,a[1]*o.h),t=U(b[0]*o.w,b[1]*o.h);if(!cache._bp.length){line(s,t);return}/* only the pieces that show */for(var i=0,st=null,M=24;i<=M+1;i++){var f=Math.min(i,M)/M,q=[s[0]+(t[0]-s[0])*f,s[1]+(t[1]-s[1])*f],h=i>M||under(cache,q[0],q[1]);if(!h){if(!st)st=[q,q];st[1]=q}else if(st){if(st[0]!==st[1])line(st[0],st[1]);st=null}}};
     if(o.t==="check"){seg([.15,.55],[.4,.8]);seg([.4,.8],[.85,.2])}else{seg([.18,.18],[.82,.82]);seg([.82,.18],[.18,.82])}return}
 }
 async function fillForm(P,d,sid,lock,warn,label){
   var form;try{form=d.getForm()}catch(x){return false}
   var fields=[];try{fields=form.getFields()}catch(x){fields=[]}
+  /* a form box under a black-out is taken out of the form with its answer, so it can't be drawn back when the answers are locked in (build 2026-12-26a) */
+  var dead=d._gone||[],goneF={};
+  if(dead.length){fields.forEach(function(f){var ws=[];try{ws=f.acroField.getWidgets().map(function(w){return w.dict})}catch(x){}
+      var left=ws.filter(function(w){return dead.indexOf(w)<0});if(!ws.length||left.length===ws.length)return;
+      if(!left.length){goneF[f.getName()]=1;form.acroForm.removeField(f.acroField);return}
+      var ks=f.acroField.Kids();if(ks)for(var i=ks.size()-1;i>=0;i--)if(dead.indexOf(ks.lookup(i))>=0)ks.remove(i)});
+    fields=form.getFields()}
   if(!fields.length)return false;
   var vals=S.vals[sid]||{};
   Object.keys(vals).forEach(function(name){
-    var v=vals[name],f=null;try{f=form.getField(name)}catch(x){f=null}
+    if(goneF[name])return;var v=vals[name],f=null;try{f=form.getField(name)}catch(x){f=null}
     if(!f){warn.push('The box "'+name+'" couldn\'t be found to fill in.');return}
     try{
       if(f instanceof P.PDFTextField){var t=cleanText(v==null?"":String(v)).s,ml=f.getMaxLength();if(ml&&t.length>ml)t=t.slice(0,ml);if(!f.isMultiline())t=t.replace(/\n/g," ");f.setText(t||undefined)}
@@ -2969,7 +3003,7 @@ async function buildPdf(opt){
     var p=list[n],g=geo[p.src+":"+p.i],pg=out.addPage(copied[p.src][p.i]);
     pg.setRotation(P.degrees((g.R+p.r)%360));
     var os=S.objs.filter(function(o){return o.pg===p.id});
-    for(var j=0;j<os.length;j++)await drawObj(P,out,pg,os[j],g,font,cache);
+    /* changed words of a scanned page belong to the page, so they go under everything else */os=os.filter(function(o){return o.t==="words"}).concat(os.filter(function(o){return o.t!=="words"}));cache._os=os;for(var j=0;j<os.length;j++)await drawObj(P,out,pg,os[j],g,font,cache);cache._bp=null;
     info.ocr=(info.ocr||0)+await ocrLayer(P,out,pg,p,g,os,cache);
   }
   if(formDocs.length)await rebuildForm(P,out,formDocs,warn);
